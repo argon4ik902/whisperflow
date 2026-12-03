@@ -331,9 +331,9 @@ public struct SettingsView: View {
                 }
             }
 
-            Section("Звук старта диктовки") {
+            Section("Звук") {
                 HStack {
-                    Picker("Звук", selection: Binding(
+                    Picker("Звук старта диктовки", selection: Binding(
                         get: { appState.equalizerSettings.startSound },
                         set: { newSound in
                             appState.equalizerSettings.startSound = newSound
@@ -350,6 +350,23 @@ public struct SettingsView: View {
                     }
                     .controlSize(.small)
                     .disabled(appState.equalizerSettings.startSound == .none)
+                }
+
+                Picker("Фоновый звук при диктовке", selection: $appState.equalizerSettings.audioDuckingMode) {
+                    ForEach(AudioDuckingMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                if appState.equalizerSettings.audioDuckingMode == .duck {
+                    HStack {
+                        Text("Громкость фона")
+                        Slider(value: $appState.equalizerSettings.duckingLevel, in: 0.05...0.40, step: 0.01)
+                        Text("\(Int((appState.equalizerSettings.duckingLevel * 100).rounded()))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 42, alignment: .trailing)
+                    }
                 }
             }
         }

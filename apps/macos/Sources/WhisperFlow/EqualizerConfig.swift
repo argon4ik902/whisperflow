@@ -45,6 +45,22 @@ public enum DictationSound: String, CaseIterable, Codable, Identifiable, Sendabl
     }
 }
 
+public enum AudioDuckingMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    case off
+    case duck
+    case mute
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .off: return "Выкл"
+        case .duck: return "Приглушать"
+        case .mute: return "Полностью глушить"
+        }
+    }
+}
+
 public struct EqualizerSettings: Codable, Equatable, Sendable {
     public var style: EqualizerStyle
     public var scale: Double
@@ -53,6 +69,8 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
     public var backgroundColorHex: String
     public var backgroundOpacity: Double
     public var startSound: DictationSound
+    public var audioDuckingMode: AudioDuckingMode
+    public var duckingLevel: Double
 
     public static let `default` = EqualizerSettings(
         style: .bars,
@@ -61,7 +79,9 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         barColorHex: "#FFFFFF",
         backgroundColorHex: "#000000",
         backgroundOpacity: 0.86,
-        startSound: .droplet
+        startSound: .droplet,
+        audioDuckingMode: .duck,
+        duckingLevel: 0.12
     )
 
     public init(
@@ -71,7 +91,9 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         barColorHex: String = "#FFFFFF",
         backgroundColorHex: String = "#000000",
         backgroundOpacity: Double = 0.86,
-        startSound: DictationSound = .droplet
+        startSound: DictationSound = .droplet,
+        audioDuckingMode: AudioDuckingMode = .duck,
+        duckingLevel: Double = 0.12
     ) {
         self.style = style
         self.scale = min(max(scale, 0.75), 1.6)
@@ -80,6 +102,32 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         self.backgroundColorHex = backgroundColorHex
         self.backgroundOpacity = min(max(backgroundOpacity, 0.4), 1.0)
         self.startSound = startSound
+        self.audioDuckingMode = audioDuckingMode
+        self.duckingLevel = min(max(duckingLevel, 0.05), 0.40)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let style = try c.decodeIfPresent(EqualizerStyle.self, forKey: .style) ?? .bars
+        let scale = try c.decodeIfPresent(Double.self, forKey: .scale) ?? 1.0
+        let sensitivity = try c.decodeIfPresent(Double.self, forKey: .sensitivity) ?? 1.3
+        let barColorHex = try c.decodeIfPresent(String.self, forKey: .barColorHex) ?? "#FFFFFF"
+        let backgroundColorHex = try c.decodeIfPresent(String.self, forKey: .backgroundColorHex) ?? "#000000"
+        let backgroundOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.86
+        let startSound = try c.decodeIfPresent(DictationSound.self, forKey: .startSound) ?? .droplet
+        let audioDuckingMode = try c.decodeIfPresent(AudioDuckingMode.self, forKey: .audioDuckingMode) ?? .duck
+        let duckingLevel = try c.decodeIfPresent(Double.self, forKey: .duckingLevel) ?? 0.12
+        self.init(
+            style: style,
+            scale: scale,
+            sensitivity: sensitivity,
+            barColorHex: barColorHex,
+            backgroundColorHex: backgroundColorHex,
+            backgroundOpacity: backgroundOpacity,
+            startSound: startSound,
+            audioDuckingMode: audioDuckingMode,
+            duckingLevel: duckingLevel
+        )
     }
 
     public var barColor: Color {
