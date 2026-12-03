@@ -127,6 +127,21 @@ final class AppCoordinator: ObservableObject {
         workerBridge.send(.loadModel(model: model))
     }
 
+    func downloadLocalLLM() {
+        guard appState.workerReady else { return }
+        guard appState.localLLMDownloadProgress == nil else { return }
+        appState.lastError = nil
+        appState.localLLMDownloadProgress = 0.0
+        workerBridge.send(.downloadLocalLLM(
+            url: AppState.localLLMDownloadURL,
+            filename: AppState.localLLMFilename
+        ))
+    }
+
+    func deleteLocalLLM() {
+        workerBridge.send(.deleteLocalLLM(filename: AppState.localLLMFilename))
+    }
+
     func pasteLastTranscription(fromAppUI: Bool = false) {
         guard let latest = appState.history.first?.finalText,
               !latest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -286,6 +301,15 @@ final class AppCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
+        appState.$llmProvider
+            .dropFirst()
+            .sink { [weak self] provider in
+                if provider == .cloud {
+                    self?.workerBridge.send(.unloadLocalLLM)
+                }
+            }
+            .store(in: &cancellables)
+
         appState.objectWillChange
             .sink { [weak self] _ in
                 self?.objectWillChange.send()
@@ -354,7 +378,7 @@ final class AppCoordinator: ObservableObject {
         case .audioLevel:
             triggerPendingDuckingIfNeeded()
 
-        case .pong, .modelLoaded, .stateChanged:
+        case .pong, .modelLoaded, .stateChanged, .localLLMDownloadProgress, .localLLMReady, .localLLMDeleted:
             break
         }
 
@@ -526,6 +550,12 @@ struct WhisperFlowApp: App {
                 },
                 onPasteText: { text in
                     coordinator.pasteText(text, fromAppUI: true)
+                },
+                onDownloadLocalLLM: {
+                    coordinator.downloadLocalLLM()
+                },
+                onDeleteLocalLLM: {
+                    coordinator.deleteLocalLLM()
                 },
                 onCheckForUpdates: {
                     coordinator.updateDriver.checkForUpdates()

@@ -120,15 +120,19 @@ public struct SettingsView: View {
 
     private let onPermissionsRefreshed: () -> Void
     private let onHotkeyCaptureActiveChanged: (Bool) -> Void
+    private let onDownloadLocalLLM: () -> Void
+    private let onDeleteLocalLLM: () -> Void
     private let onCheckForUpdates: () -> Void
     private let onToggleAutomaticChecks: (Bool) -> Void
 
     public init(
         appState: AppState,
         updateState: UpdateState = UpdateState(),
-        selectedTab: Binding<SettingsTab> = .constant(.hotkeys),
+        selectedTab: Binding<SettingsTab> = .constant(.indicator),
         onPermissionsRefreshed: @escaping () -> Void = {},
         onHotkeyCaptureActiveChanged: @escaping (Bool) -> Void = { _ in },
+        onDownloadLocalLLM: @escaping () -> Void = {},
+        onDeleteLocalLLM: @escaping () -> Void = {},
         onCheckForUpdates: @escaping () -> Void = {},
         onToggleAutomaticChecks: @escaping (Bool) -> Void = { _ in }
     ) {
@@ -137,6 +141,8 @@ public struct SettingsView: View {
         self._selectedTab = selectedTab
         self.onPermissionsRefreshed = onPermissionsRefreshed
         self.onHotkeyCaptureActiveChanged = onHotkeyCaptureActiveChanged
+        self.onDownloadLocalLLM = onDownloadLocalLLM
+        self.onDeleteLocalLLM = onDeleteLocalLLM
         self.onCheckForUpdates = onCheckForUpdates
         self.onToggleAutomaticChecks = onToggleAutomaticChecks
     }
@@ -530,7 +536,57 @@ public struct SettingsView: View {
 
     private var aiTab: some View {
         Form {
-            Section("Подключение") {
+            Section("Источник обработки") {
+                Picker("Режим", selection: $appState.llmProvider) {
+                    ForEach(LLMProvider.allCases) { provider in
+                        Text(provider.displayName).tag(provider)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            Section("Локальная модель (\(AppState.localLLMDisplayName))") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(AppState.localLLMFilename)
+                            .font(.subheadline)
+                        Text(
+                            appState.isLocalLLMInstalled
+                                ? "Установлена • Оффлайн (Metal GPU, без thinking)"
+                                : "Не установлена (\(AppState.localLLMSizeLabel))"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(appState.isLocalLLMInstalled ? .green : .secondary)
+                    }
+
+                    Spacer()
+
+                    if appState.isLocalLLMInstalled {
+                        Button("Удалить", role: .destructive) {
+                            onDeleteLocalLLM()
+                        }
+                        .controlSize(.small)
+                    } else if appState.localLLMDownloadProgress == nil {
+                        Button("Установить") {
+                            onDownloadLocalLLM()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(!appState.workerReady)
+                    }
+                }
+
+                if let progress = appState.localLLMDownloadProgress {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ProgressView(value: progress, total: 1.0)
+                        Text("Загрузка: \(Int((progress * 100).rounded()))%")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Section("Облачный API (DeepSeek / OpenAI)") {
                 TextField("Base URL", text: $appState.llmBaseURL, prompt: Text(AppState.defaultLLMBaseURL))
                 TextField("Модель", text: $appState.llmModel, prompt: Text(AppState.defaultLLMModel))
             }
@@ -541,7 +597,7 @@ public struct SettingsView: View {
                     .frame(minHeight: 110)
 
                 HStack {
-                    Text("API-ключ и переключатель ИИ-обработки доступны на вкладке «Главная».")
+                    Text("Общий промпт для локальной модели и облачного API. Режим thinking у Qwen3 отключён автоматически.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()

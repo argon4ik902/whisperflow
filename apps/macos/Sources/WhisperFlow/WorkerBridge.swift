@@ -22,35 +22,57 @@ public enum WorkerProcessingState: String, Codable, Equatable, Sendable {
     case polishing
 }
 
+public enum LLMProvider: String, Codable, CaseIterable, Equatable, Identifiable, Sendable {
+    case local
+    case cloud
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .local: return "Локально (Qwen3 1.7B)"
+        case .cloud: return "Облако (API)"
+        }
+    }
+}
+
 public struct WorkerLLMConfig: Codable, Equatable, Sendable {
     public var enabled: Bool
+    public var provider: LLMProvider
     public var baseURL: String
     public var model: String
     public var apiKey: String?
+    public var localModelFilename: String?
     public var systemPrompt: String
     public var glossary: [String]
 
     public init(
         enabled: Bool,
+        provider: LLMProvider = .cloud,
         baseURL: String,
         model: String,
         apiKey: String?,
+        localModelFilename: String? = nil,
         systemPrompt: String,
         glossary: [String]
     ) {
         self.enabled = enabled
+        self.provider = provider
         self.baseURL = baseURL
         self.model = model
         self.apiKey = apiKey
+        self.localModelFilename = localModelFilename
         self.systemPrompt = systemPrompt
         self.glossary = glossary
     }
 
     private enum CodingKeys: String, CodingKey {
         case enabled
+        case provider
         case baseURL = "base_url"
         case model
         case apiKey = "api_key"
+        case localModelFilename = "local_model_filename"
         case systemPrompt = "system_prompt"
         case glossary
     }
@@ -60,6 +82,9 @@ public enum WorkerRequest: Codable, Equatable, Sendable {
     case ping
     case loadModel(model: ASRModelID)
     case downloadModel(model: ASRModelID, manifestURL: String)
+    case downloadLocalLLM(url: String, filename: String)
+    case deleteLocalLLM(filename: String)
+    case unloadLocalLLM
     case startRecording
     case stopRecording(llm: WorkerLLMConfig)
     case cancelRecording
@@ -68,6 +93,8 @@ public enum WorkerRequest: Codable, Equatable, Sendable {
         case type
         case model
         case manifestURL = "manifest_url"
+        case url
+        case filename
         case llm
     }
 
@@ -75,6 +102,9 @@ public enum WorkerRequest: Codable, Equatable, Sendable {
         case ping
         case loadModel = "load_model"
         case downloadModel = "download_model"
+        case downloadLocalLLM = "download_local_llm"
+        case deleteLocalLLM = "delete_local_llm"
+        case unloadLocalLLM = "unload_local_llm"
         case startRecording = "start_recording"
         case stopRecording = "stop_recording"
         case cancelRecording = "cancel_recording"
@@ -93,6 +123,15 @@ public enum WorkerRequest: Codable, Equatable, Sendable {
             let model = try container.decode(ASRModelID.self, forKey: .model)
             let manifestURL = try container.decode(String.self, forKey: .manifestURL)
             self = .downloadModel(model: model, manifestURL: manifestURL)
+        case .downloadLocalLLM:
+            let url = try container.decode(String.self, forKey: .url)
+            let filename = try container.decode(String.self, forKey: .filename)
+            self = .downloadLocalLLM(url: url, filename: filename)
+        case .deleteLocalLLM:
+            let filename = try container.decode(String.self, forKey: .filename)
+            self = .deleteLocalLLM(filename: filename)
+        case .unloadLocalLLM:
+            self = .unloadLocalLLM
         case .startRecording:
             self = .startRecording
         case .stopRecording:
@@ -115,6 +154,15 @@ public enum WorkerRequest: Codable, Equatable, Sendable {
             try container.encode(Tag.downloadModel, forKey: .type)
             try container.encode(model, forKey: .model)
             try container.encode(manifestURL, forKey: .manifestURL)
+        case .downloadLocalLLM(let url, let filename):
+            try container.encode(Tag.downloadLocalLLM, forKey: .type)
+            try container.encode(url, forKey: .url)
+            try container.encode(filename, forKey: .filename)
+        case .deleteLocalLLM(let filename):
+            try container.encode(Tag.deleteLocalLLM, forKey: .type)
+            try container.encode(filename, forKey: .filename)
+        case .unloadLocalLLM:
+            try container.encode(Tag.unloadLocalLLM, forKey: .type)
         case .startRecording:
             try container.encode(Tag.startRecording, forKey: .type)
         case .stopRecording(let llm):
@@ -131,6 +179,9 @@ public enum WorkerEvent: Codable, Equatable, Sendable {
     case pong
     case modelLoaded(model: ASRModelID, loadMs: UInt64)
     case downloadProgress(model: ASRModelID, downloadedBytes: UInt64, totalBytes: UInt64?)
+    case localLLMDownloadProgress(downloadedBytes: UInt64, totalBytes: UInt64?)
+    case localLLMReady(filename: String)
+    case localLLMDeleted
     case audioLevel(rms: Float, bands: [Float] = [])
     case stateChanged(state: WorkerProcessingState)
     case result(
@@ -149,6 +200,7 @@ public enum WorkerEvent: Codable, Equatable, Sendable {
         case loadMs = "load_ms"
         case downloadedBytes = "downloaded_bytes"
         case totalBytes = "total_bytes"
+        case filename
         case rms
         case bands
         case state
@@ -165,6 +217,9 @@ public enum WorkerEvent: Codable, Equatable, Sendable {
         case pong
         case modelLoaded = "model_loaded"
         case downloadProgress = "download_progress"
+        case localLLMDownloadProgress = "local_llm_download_progress"
+        case localLLMReady = "local_llm_ready"
+        case localLLMDeleted = "local_llm_deleted"
         case audioLevel = "audio_level"
         case stateChanged = "state_changed"
         case result
@@ -188,6 +243,15 @@ public enum WorkerEvent: Codable, Equatable, Sendable {
             let downloadedBytes = try container.decode(UInt64.self, forKey: .downloadedBytes)
             let totalBytes = try container.decodeIfPresent(UInt64.self, forKey: .totalBytes)
             self = .downloadProgress(model: model, downloadedBytes: downloadedBytes, totalBytes: totalBytes)
+        case .localLLMDownloadProgress:
+            let downloadedBytes = try container.decode(UInt64.self, forKey: .downloadedBytes)
+            let totalBytes = try container.decodeIfPresent(UInt64.self, forKey: .totalBytes)
+            self = .localLLMDownloadProgress(downloadedBytes: downloadedBytes, totalBytes: totalBytes)
+        case .localLLMReady:
+            let filename = try container.decode(String.self, forKey: .filename)
+            self = .localLLMReady(filename: filename)
+        case .localLLMDeleted:
+            self = .localLLMDeleted
         case .audioLevel:
             let rms = try container.decode(Float.self, forKey: .rms)
             let bands = try container.decodeIfPresent([Float].self, forKey: .bands) ?? []
@@ -232,6 +296,15 @@ public enum WorkerEvent: Codable, Equatable, Sendable {
             try container.encode(model, forKey: .model)
             try container.encode(downloadedBytes, forKey: .downloadedBytes)
             try container.encodeIfPresent(totalBytes, forKey: .totalBytes)
+        case .localLLMDownloadProgress(let downloadedBytes, let totalBytes):
+            try container.encode(Tag.localLLMDownloadProgress, forKey: .type)
+            try container.encode(downloadedBytes, forKey: .downloadedBytes)
+            try container.encodeIfPresent(totalBytes, forKey: .totalBytes)
+        case .localLLMReady(let filename):
+            try container.encode(Tag.localLLMReady, forKey: .type)
+            try container.encode(filename, forKey: .filename)
+        case .localLLMDeleted:
+            try container.encode(Tag.localLLMDeleted, forKey: .type)
         case .audioLevel(let rms, let bands):
             try container.encode(Tag.audioLevel, forKey: .type)
             try container.encode(rms, forKey: .rms)

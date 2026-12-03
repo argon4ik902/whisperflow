@@ -78,6 +78,8 @@ public struct MainWindowView: View {
     private let onHotkeyCaptureActiveChanged: (Bool) -> Void
     private let onPasteLast: () -> Void
     private let onPasteText: (String) -> Void
+    private let onDownloadLocalLLM: () -> Void
+    private let onDeleteLocalLLM: () -> Void
     private let onCheckForUpdates: () -> Void
     private let onToggleAutomaticChecks: (Bool) -> Void
 
@@ -92,6 +94,8 @@ public struct MainWindowView: View {
         onHotkeyCaptureActiveChanged: @escaping (Bool) -> Void = { _ in },
         onPasteLast: @escaping () -> Void = {},
         onPasteText: @escaping (String) -> Void = { _ in },
+        onDownloadLocalLLM: @escaping () -> Void = {},
+        onDeleteLocalLLM: @escaping () -> Void = {},
         onCheckForUpdates: @escaping () -> Void = {},
         onToggleAutomaticChecks: @escaping (Bool) -> Void = { _ in }
     ) {
@@ -105,6 +109,8 @@ public struct MainWindowView: View {
         self.onHotkeyCaptureActiveChanged = onHotkeyCaptureActiveChanged
         self.onPasteLast = onPasteLast
         self.onPasteText = onPasteText
+        self.onDownloadLocalLLM = onDownloadLocalLLM
+        self.onDeleteLocalLLM = onDeleteLocalLLM
         self.onCheckForUpdates = onCheckForUpdates
         self.onToggleAutomaticChecks = onToggleAutomaticChecks
     }
@@ -220,6 +226,7 @@ public struct MainWindowView: View {
                     selectedSection = .history
                 },
                 onPasteLast: onPasteLast,
+                onDownloadLocalLLM: onDownloadLocalLLM,
                 onCheckForUpdates: onCheckForUpdates
             )
 
@@ -243,6 +250,8 @@ public struct MainWindowView: View {
                     onPermissionsRefreshed()
                 },
                 onHotkeyCaptureActiveChanged: onHotkeyCaptureActiveChanged,
+                onDownloadLocalLLM: onDownloadLocalLLM,
+                onDeleteLocalLLM: onDeleteLocalLLM,
                 onCheckForUpdates: onCheckForUpdates,
                 onToggleAutomaticChecks: onToggleAutomaticChecks
             )

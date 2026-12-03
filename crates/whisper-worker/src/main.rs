@@ -11,7 +11,8 @@ use whisper_worker::audio::{
 };
 use whisper_worker::downloader::download_model_bundle;
 use whisper_worker::llm::{is_meaningful_transcript, polish, DEFAULT_LLM_TIMEOUT};
-use whisper_worker::protocol::{Event, Request, WorkerState};
+use whisper_worker::local_llm::{download_local_llm_file, LocalLlmEngine};
+use whisper_worker::protocol::{Event, LlmProvider, Request, WorkerState};
 
 const MAX_CHUNK_SECS: f32 = 25.0;
 
@@ -65,11 +66,14 @@ async fn main() {
     };
 
     let models_dir = resolve_models_dir();
+    let llm_models_dir = models_dir.join("llm");
     let http_client = reqwest::Client::new();
     let mut engine: Option<AsrEngine> = None;
+    let mut local_llm_engine: Option<LocalLlmEngine> = None;
     let mut recorder: Option<AudioRecorder> = None;
     let mut level_forwarder: Option<JoinHandle<()>> = None;
     let mut download_task: Option<JoinHandle<()>> = None;
+    let mut local_llm_download_task: Option<JoinHandle<()>> = None;
 
     emit(Event::Ready);
 
@@ -157,6 +161,71 @@ async fn main() {
                         });
                     }
                 }));
+            }
+            Request::DownloadLocalLlm { url, filename } => {
+                if local_llm_download_task
+                    .as_ref()
+                    .is_some_and(|h| !h.is_finished())
+                {
+                    emit(Event::Error {
+                        message: "a local LLM download is already in progress".to_string(),
+                    });
+                    continue;
+                }
+
+                let Some(safe_name) = PathBuf::from(&filename)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                else {
+                    emit(Event::Error {
+                        message: "invalid local LLM filename".to_string(),
+                    });
+                    continue;
+                };
+
+                let dest_path = llm_models_dir.join(&safe_name);
+                let client = http_client.clone();
+                let tx = event_tx.clone();
+                local_llm_download_task = Some(tokio::spawn(async move {
+                    let progress_tx = tx.clone();
+                    let result = download_local_llm_file(
+                        &client,
+                        &url,
+                        &dest_path,
+                        move |downloaded_bytes, total_bytes| {
+                            let _ = progress_tx.send(Event::LocalLlmDownloadProgress {
+                                downloaded_bytes,
+                                total_bytes,
+                            });
+                        },
+                    )
+                    .await;
+
+                    match result {
+                        Ok(()) => {
+                            let _ = tx.send(Event::LocalLlmReady {
+                                filename: safe_name,
+                            });
+                        }
+                        Err(err) => {
+                            let _ = tx.send(Event::Error {
+                                message: format!("failed to download local LLM: {err}"),
+                            });
+                        }
+                    }
+                }));
+            }
+            Request::DeleteLocalLlm { filename } => {
+                drop(local_llm_engine.take());
+                if let Some(safe_name) = PathBuf::from(&filename).file_name() {
+                    let target = llm_models_dir.join(safe_name);
+                    let _ = tokio::fs::remove_file(&target).await;
+                    let _ = tokio::fs::remove_file(target.with_extension("gguf.part")).await;
+                }
+                emit(Event::LocalLlmDeleted);
+            }
+            Request::UnloadLocalLlm => {
+                drop(local_llm_engine.take());
             }
             Request::StartRecording => {
                 if let Some(prev) = recorder.take() {
@@ -286,8 +355,90 @@ async fn main() {
                     emit(Event::StateChanged {
                         state: WorkerState::Polishing,
                     });
-                    let outcome = polish(&http_client, &raw_text, &llm, DEFAULT_LLM_TIMEOUT).await;
-                    (outcome.final_text, outcome.llm_ms, outcome.fallback_reason)
+
+                    match llm.provider {
+                        LlmProvider::Cloud => {
+                            let outcome =
+                                polish(&http_client, &raw_text, &llm, DEFAULT_LLM_TIMEOUT).await;
+                            (outcome.final_text, outcome.llm_ms, outcome.fallback_reason)
+                        }
+                        LlmProvider::Local => {
+                            let filename = llm
+                                .local_model_filename
+                                .as_deref()
+                                .unwrap_or("Qwen3-1.7B-Q4_K_M.gguf");
+                            let model_path = PathBuf::from(filename)
+                                .file_name()
+                                .map(|n| llm_models_dir.join(n))
+                                .unwrap_or_else(|| llm_models_dir.join("Qwen3-1.7B-Q4_K_M.gguf"));
+
+                            let needs_load = local_llm_engine
+                                .as_ref()
+                                .map(|e| e.model_path() != model_path.as_path())
+                                .unwrap_or(true);
+
+                            let loaded_engine = if needs_load {
+                                drop(local_llm_engine.take());
+                                let load_path = model_path.clone();
+                                match tokio::task::spawn_blocking(move || {
+                                    LocalLlmEngine::load(&load_path)
+                                })
+                                .await
+                                {
+                                    Ok(Ok(e)) => Some(e),
+                                    Ok(Err(err)) => {
+                                        tracing::warn!(error = %err, "local LLM load failed");
+                                        None
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(error = %err, "local LLM load task panicked");
+                                        None
+                                    }
+                                }
+                            } else {
+                                local_llm_engine.take()
+                            };
+
+                            if let Some(active_llm) = loaded_engine {
+                                let raw_owned = raw_text.clone();
+                                let llm_cfg = llm.clone();
+                                match tokio::task::spawn_blocking(move || {
+                                    let res = active_llm.polish(&raw_owned, &llm_cfg);
+                                    (active_llm, res)
+                                })
+                                .await
+                                {
+                                    Ok((returned_llm, Ok(outcome))) => {
+                                        local_llm_engine = Some(returned_llm);
+                                        (
+                                            outcome.final_text,
+                                            outcome.llm_ms,
+                                            outcome.fallback_reason,
+                                        )
+                                    }
+                                    Ok((returned_llm, Err(err))) => {
+                                        local_llm_engine = Some(returned_llm);
+                                        (
+                                            raw_text.clone(),
+                                            None,
+                                            Some(format!("local_llm_error: {err}")),
+                                        )
+                                    }
+                                    Err(_) => (
+                                        raw_text.clone(),
+                                        None,
+                                        Some("local_llm_panicked".to_string()),
+                                    ),
+                                }
+                            } else {
+                                (
+                                    raw_text.clone(),
+                                    None,
+                                    Some("local_model_not_installed".to_string()),
+                                )
+                            }
+                        }
+                    }
                 } else {
                     (raw_text.clone(), None, None)
                 };

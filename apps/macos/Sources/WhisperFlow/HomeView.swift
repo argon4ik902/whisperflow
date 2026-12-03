@@ -60,6 +60,7 @@ struct HomeView: View {
     let onOpenAISettings: () -> Void
     let onOpenHistory: () -> Void
     let onPasteLast: () -> Void
+    let onDownloadLocalLLM: () -> Void
     let onCheckForUpdates: () -> Void
 
     var body: some View {
@@ -263,44 +264,94 @@ struct HomeView: View {
 
             Divider()
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("API-ключ")
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
-                    Text(viewModel.hasStoredAPIKey ? "Сохранён в Связке ключей" : "Не задан")
-                        .font(.caption)
-                        .foregroundStyle(viewModel.hasStoredAPIKey ? .green : .secondary)
+            Picker("Источник ИИ", selection: $appState.llmProvider) {
+                ForEach(LLMProvider.allCases) { provider in
+                    Text(provider.displayName).tag(provider)
                 }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
 
-                HStack(spacing: 8) {
-                    SecureField("sk-...", text: $viewModel.apiKeyInput)
-                        .textFieldStyle(.roundedBorder)
+            if appState.llmProvider == .local {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(AppState.localLLMDisplayName) (4-bit GGUF, без thinking)")
+                                .font(.subheadline.weight(.medium))
+                            Text(
+                                appState.isLocalLLMInstalled
+                                    ? "Установлена • Работает полностью оффлайн на Metal GPU"
+                                    : "Размер \(AppState.localLLMSizeLabel) • Работает оффлайн без API-ключей"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(appState.isLocalLLMInstalled ? .green : .secondary)
+                        }
 
-                    Button("Сохранить") {
-                        viewModel.saveAPIKey()
+                        Spacer()
+
+                        if !appState.isLocalLLMInstalled && appState.localLLMDownloadProgress == nil {
+                            Button("Установить (\(AppState.localLLMSizeLabel))") {
+                                onDownloadLocalLLM()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(!appState.workerReady)
+                        }
                     }
-                    .disabled(viewModel.apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                    Button("Очистить") {
-                        viewModel.clearAPIKey()
+                    if let progress = appState.localLLMDownloadProgress {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ProgressView(value: progress, total: 1.0)
+                            Text("Скачивание \(AppState.localLLMDisplayName): \(Int((progress * 100).rounded()))%")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    .disabled(!viewModel.hasStoredAPIKey && viewModel.apiKeyInput.isEmpty)
                 }
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("API-ключ")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text(viewModel.hasStoredAPIKey ? "Сохранён в Связке ключей" : "Не задан")
+                            .font(.caption)
+                            .foregroundStyle(viewModel.hasStoredAPIKey ? .green : .secondary)
+                    }
 
-                if let apiKeyMessage = viewModel.apiKeyMessage {
-                    Text(apiKeyMessage)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        SecureField("sk-...", text: $viewModel.apiKeyInput)
+                            .textFieldStyle(.roundedBorder)
+
+                        Button("Сохранить") {
+                            viewModel.saveAPIKey()
+                        }
+                        .disabled(viewModel.apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        Button("Очистить") {
+                            viewModel.clearAPIKey()
+                        }
+                        .disabled(!viewModel.hasStoredAPIKey && viewModel.apiKeyInput.isEmpty)
+                    }
+
+                    if let apiKeyMessage = viewModel.apiKeyMessage {
+                        Text(apiKeyMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 
             HStack {
-                Text("Модель: \(appState.llmModel)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(
+                    appState.llmProvider == .local
+                        ? "Режим: Локальный ИИ (\(AppState.localLLMDisplayName))"
+                        : "Модель: \(appState.llmModel)"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 Spacer()
-                Button("URL, модель и промпт →") {
+                Button("Промпт и настройки ИИ →") {
                     onOpenAISettings()
                 }
                 .buttonStyle(.link)

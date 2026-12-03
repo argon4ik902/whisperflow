@@ -132,6 +132,10 @@ public final class AppState: ObservableObject {
     public static let maxHistoryCount = 20
     public static let defaultLLMBaseURL = "https://api.deepseek.com/v1"
     public static let defaultLLMModel = "deepseek-chat"
+    public static let localLLMFilename = "Qwen3-1.7B-Q4_K_M.gguf"
+    public static let localLLMDownloadURL = "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf"
+    public static let localLLMDisplayName = "Qwen3 1.7B"
+    public static let localLLMSizeLabel = "~1.1 ГБ"
     public static let defaultSystemPrompt = """
     You clean up voice dictation transcripts for a Data Engineer speaking Russian with English technical terms.
     Fix punctuation and capitalization, remove filler words and self-corrections, keep technical terms accurate, and return only the cleaned text.
@@ -140,6 +144,7 @@ public final class AppState: ObservableObject {
     private enum DefaultsKey {
         static let activeModel = "whisperflow.activeModel"
         static let llmEnabled = "whisperflow.llmEnabled"
+        static let llmProvider = "whisperflow.llmProvider"
         static let llmBaseURL = "whisperflow.llmBaseURL"
         static let llmModel = "whisperflow.llmModel"
         static let systemPrompt = "whisperflow.systemPrompt"
@@ -160,6 +165,10 @@ public final class AppState: ObservableObject {
 
     @Published public var llmEnabled: Bool {
         didSet { persist(llmEnabled, forKey: DefaultsKey.llmEnabled) }
+    }
+
+    @Published public var llmProvider: LLMProvider {
+        didSet { persist(llmProvider.rawValue, forKey: DefaultsKey.llmProvider) }
     }
 
     @Published public var llmBaseURL: String {
@@ -206,6 +215,8 @@ public final class AppState: ObservableObject {
     @Published public var loadedModel: ASRModelID?
     @Published public var isModelLoading = false
     @Published public var downloadProgressByModel: [ASRModelID: Double] = [:]
+    @Published public var localLLMDownloadProgress: Double?
+    @Published public var isLocalLLMInstalled = false
     @Published public var lastError: String?
 
     public init(defaults: UserDefaults = .standard) {
@@ -215,6 +226,13 @@ public final class AppState: ObservableObject {
         self.activeModel = .gigaamV4
 
         self.llmEnabled = defaults.bool(forKey: DefaultsKey.llmEnabled)
+        if let rawProvider = defaults.string(forKey: DefaultsKey.llmProvider),
+           let decodedProvider = LLMProvider(rawValue: rawProvider)
+        {
+            self.llmProvider = decodedProvider
+        } else {
+            self.llmProvider = .cloud
+        }
         self.llmBaseURL = defaults.string(forKey: DefaultsKey.llmBaseURL) ?? Self.defaultLLMBaseURL
         self.llmModel = defaults.string(forKey: DefaultsKey.llmModel) ?? Self.defaultLLMModel
         self.systemPrompt = defaults.string(forKey: DefaultsKey.systemPrompt) ?? Self.defaultSystemPrompt
@@ -226,8 +244,29 @@ public final class AppState: ObservableObject {
 
         let restoredHistory = Self.decodeCodable([DictationRecord].self, from: defaults, key: DefaultsKey.history) ?? []
         self.history = Array(restoredHistory.prefix(Self.maxHistoryCount))
+        self.isLocalLLMInstalled = Self.checkLocalLLMInstalled()
 
         self.isRestoring = false
+    }
+
+    public static func defaultLocalLLMURL() -> URL {
+        defaultModelsDirectory()
+            .appendingPathComponent("llm", isDirectory: true)
+            .appendingPathComponent(localLLMFilename, isDirectory: false)
+    }
+
+    public static func checkLocalLLMInstalled() -> Bool {
+        let path = defaultLocalLLMURL().path
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let size = attrs[.size] as? NSNumber
+        else {
+            return false
+        }
+        return size.int64Value > 10_000_000
+    }
+
+    public func refreshLocalLLMInstalledStatus() {
+        isLocalLLMInstalled = Self.checkLocalLLMInstalled()
     }
 
     @discardableResult
@@ -260,9 +299,11 @@ public final class AppState: ObservableObject {
     public func makeLLMConfig(apiKey: String?) -> WorkerLLMConfig {
         WorkerLLMConfig(
             enabled: llmEnabled,
+            provider: llmProvider,
             baseURL: llmBaseURL,
             model: llmModel,
             apiKey: apiKey,
+            localModelFilename: Self.localLLMFilename,
             systemPrompt: systemPrompt,
             glossary: glossary
         )
@@ -293,6 +334,23 @@ public final class AppState: ObservableObject {
             } else {
                 downloadProgressByModel[model] = 0.0
             }
+
+        case .localLLMDownloadProgress(let downloadedBytes, let totalBytes):
+            if let totalBytes, totalBytes > 0 {
+                let progress = min(max(Double(downloadedBytes) / Double(totalBytes), 0.0), 1.0)
+                localLLMDownloadProgress = progress
+            } else {
+                localLLMDownloadProgress = 0.0
+            }
+
+        case .localLLMReady:
+            localLLMDownloadProgress = nil
+            isLocalLLMInstalled = true
+            lastError = nil
+
+        case .localLLMDeleted:
+            localLLMDownloadProgress = nil
+            isLocalLLMInstalled = false
 
         case .audioLevel(let rms, let bands):
             audioLevel = rms
@@ -328,6 +386,7 @@ public final class AppState: ObservableObject {
             }
             isModelLoading = false
             downloadProgressByModel.removeAll()
+            localLLMDownloadProgress = nil
             if phase == .processing {
                 phase = .idle
             }

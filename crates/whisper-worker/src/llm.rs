@@ -117,7 +117,7 @@ pub fn is_meaningful_transcript(raw_text: &str, glossary: &[String]) -> bool {
     true
 }
 
-fn build_system_prompt(system_prompt: &str, glossary: &[String]) -> String {
+pub fn build_system_prompt(system_prompt: &str, glossary: &[String]) -> String {
     let guard = "Return ONLY the cleaned transcript text. Never reply conversationally, never ask for input, and never invent words from coughs or gibberish. If the input has no meaningful speech (only noise, coughs, or gibberish), return exactly <EMPTY>.";
     let terms: Vec<&str> = glossary
         .iter()
@@ -326,9 +326,11 @@ mod tests {
     fn base_cfg(base_url: String) -> LlmConfig {
         LlmConfig {
             enabled: true,
+            provider: crate::protocol::LlmProvider::Cloud,
             base_url,
             model: "deepseek-chat".to_string(),
             api_key: Some("sk-secret-key".to_string()),
+            local_model_filename: None,
             system_prompt: "Fix punctuation and technical terms.".to_string(),
             glossary: vec!["ClickHouse".to_string(), "Airflow".to_string()],
         }

@@ -25,13 +25,25 @@ pub enum WorkerState {
     Polishing,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmProvider {
+    #[default]
+    Cloud,
+    Local,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmConfig {
     pub enabled: bool,
+    #[serde(default)]
+    pub provider: LlmProvider,
     pub base_url: String,
     pub model: String,
     #[serde(default)]
     pub api_key: Option<String>,
+    #[serde(default)]
+    pub local_model_filename: Option<String>,
     pub system_prompt: String,
     #[serde(default)]
     pub glossary: Vec<String>,
@@ -48,6 +60,14 @@ pub enum Request {
         model: ModelId,
         manifest_url: String,
     },
+    DownloadLocalLlm {
+        url: String,
+        filename: String,
+    },
+    DeleteLocalLlm {
+        filename: String,
+    },
+    UnloadLocalLlm,
     StartRecording,
     StopRecording {
         llm: LlmConfig,
@@ -69,6 +89,14 @@ pub enum Event {
         downloaded_bytes: u64,
         total_bytes: Option<u64>,
     },
+    LocalLlmDownloadProgress {
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    },
+    LocalLlmReady {
+        filename: String,
+    },
+    LocalLlmDeleted,
     AudioLevel {
         rms: f32,
         #[serde(default)]
@@ -98,9 +126,11 @@ mod tests {
     fn sample_llm_config() -> LlmConfig {
         LlmConfig {
             enabled: true,
+            provider: LlmProvider::Cloud,
             base_url: "https://api.deepseek.com/v1".to_string(),
             model: "deepseek-chat".to_string(),
             api_key: Some("sk-test".to_string()),
+            local_model_filename: None,
             system_prompt: "Clean up transcript.".to_string(),
             glossary: vec!["ClickHouse".to_string(), "Airflow".to_string()],
         }
