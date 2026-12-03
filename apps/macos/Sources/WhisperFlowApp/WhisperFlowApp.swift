@@ -377,11 +377,12 @@ final class AppCoordinator: ObservableObject {
             clearTransientError()
             let eq = appState.equalizerSettings
             SoundFeedbackPlayer.shared.play(eq.startSound)
-            let muteDelayMs: UInt32 = (eq.audioDuckingMode == .mute && eq.startSound != .none) ? 85 : 0
+            // Give CoreAudio HAL ~85 ms so cpal opens the input stream before VirtualMainVolume changes.
+            let duckDelayMs: UInt32 = eq.audioDuckingMode == .off ? 0 : 85
             audioDucker.beginDucking(
                 mode: eq.audioDuckingMode,
                 duckingLevel: eq.duckingLevel,
-                delayMs: muteDelayMs
+                delayMs: duckDelayMs
             )
             appState.phase = hotkeyMonitor.currentPhase
             appState.processingState = nil
