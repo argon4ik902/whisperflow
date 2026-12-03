@@ -161,13 +161,7 @@ public final class AppState: ObservableObject {
         self.defaults = defaults
         self.isRestoring = true
 
-        if let rawModel = defaults.string(forKey: DefaultsKey.activeModel),
-           let decodedModel = ASRModelID(rawValue: rawModel)
-        {
-            self.activeModel = decodedModel
-        } else {
-            self.activeModel = .gigaamV4
-        }
+        self.activeModel = .gigaamV4
 
         self.llmEnabled = defaults.bool(forKey: DefaultsKey.llmEnabled)
         self.llmBaseURL = defaults.string(forKey: DefaultsKey.llmBaseURL) ?? Self.defaultLLMBaseURL

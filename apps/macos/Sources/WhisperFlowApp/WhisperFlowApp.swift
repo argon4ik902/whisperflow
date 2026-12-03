@@ -361,7 +361,7 @@ final class AppCoordinator: ObservableObject {
             processingState: appState.processingState,
             audioLevel: appState.audioLevel,
             audioBands: appState.audioBands,
-            loadingModelName: appState.isModelLoading ? appState.activeModel.displayName : nil,
+            loadingModelName: appState.isModelLoading ? "WhisperFlow" : nil,
             transientError: transientError
         )
     }
@@ -393,15 +393,15 @@ final class AppCoordinator: ObservableObject {
                 return "Accessibility permission required"
             }
             if appState.isModelLoading {
-                return "Loading \(appState.activeModel.displayName)…"
+                return "Loading…"
             }
-            if let loaded = appState.loadedModel {
-                return "Ready (\(loaded.displayName))"
+            if appState.loadedModel != nil {
+                return "Ready"
             }
             if !appState.workerReady {
-                return "Starting worker…"
+                return "Starting…"
             }
-            return "Idle (No model loaded)"
+            return "Not ready"
         }
     }
 }
@@ -425,21 +425,6 @@ struct WhisperFlowApp: App {
             }
 
             Divider()
-
-            Menu("ASR Model: \(coordinator.appState.activeModel.displayName)") {
-                ForEach(ASRModelID.allCases) { model in
-                    Button {
-                        coordinator.selectModel(model)
-                    } label: {
-                        HStack {
-                            Text(model.displayName)
-                            if coordinator.appState.activeModel == model {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            }
 
             Toggle("LLM Post-Processing", isOn: Binding(
                 get: { coordinator.appState.llmEnabled },
@@ -472,15 +457,6 @@ struct WhisperFlowApp: App {
             SettingsView(
                 appState: coordinator.appState,
                 updateState: coordinator.updateDriver.state,
-                onSelectModel: { model in
-                    coordinator.selectModel(model)
-                },
-                onDownloadModel: { model, manifestURL in
-                    coordinator.downloadModel(model, manifestURL: manifestURL)
-                },
-                onLoadModel: { model in
-                    coordinator.loadModelIfReady(model)
-                },
                 onPermissionsRefreshed: {
                     coordinator.restartHotkeyMonitorIfNeeded()
                 },

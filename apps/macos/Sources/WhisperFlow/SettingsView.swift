@@ -10,13 +10,8 @@ enum HotkeySlot: Equatable, Sendable {
 
 @MainActor
 final class SettingsViewModel: ObservableObject {
-    private static func manifestURLDefaultsKey(for model: ASRModelID) -> String {
-        "whisperflow.modelManifestURL.\(model.rawValue)"
-    }
-
     @Published var microphoneStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     @Published var accessibilityGranted: Bool = AXIsProcessTrusted()
-    @Published var manifestURL: String = ""
     @Published var apiKeyInput: String = ""
     @Published var hasStoredAPIKey: Bool = false
     @Published var apiKeyStatusMessage: String?
@@ -24,22 +19,10 @@ final class SettingsViewModel: ObservableObject {
     @Published var copiedRecordID: UUID?
     @Published var activeRecorderSlot: HotkeySlot?
 
-    private var isLoadingManifestURL = false
     private var hotkeyMonitorToken: Any?
     private var pendingModifierMask: UInt64 = 0
     private var activeCaptureCompletion: (@MainActor (KeyCombo) -> Void)?
     private var activeCaptureStateChanged: ((Bool) -> Void)?
-
-    func loadManifestURL(for model: ASRModelID) {
-        isLoadingManifestURL = true
-        manifestURL = UserDefaults.standard.string(forKey: Self.manifestURLDefaultsKey(for: model)) ?? ""
-        isLoadingManifestURL = false
-    }
-
-    func persistManifestURL(_ value: String, for model: ASRModelID) {
-        guard !isLoadingManifestURL else { return }
-        UserDefaults.standard.set(value, forKey: Self.manifestURLDefaultsKey(for: model))
-    }
 
     func refreshPermissions(onRefreshed: () -> Void) {
         microphoneStatus = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -178,9 +161,6 @@ public struct SettingsView: View {
     @ObservedObject private var updateState: UpdateState
     @StateObject private var viewModel = SettingsViewModel()
 
-    private let onSelectModel: (ASRModelID) -> Void
-    private let onDownloadModel: (ASRModelID, String) -> Void
-    private let onLoadModel: (ASRModelID) -> Void
     private let onPermissionsRefreshed: () -> Void
     private let onHotkeyCaptureActiveChanged: (Bool) -> Void
     private let onCheckForUpdates: () -> Void
@@ -189,9 +169,6 @@ public struct SettingsView: View {
     public init(
         appState: AppState,
         updateState: UpdateState = UpdateState(),
-        onSelectModel: @escaping (ASRModelID) -> Void,
-        onDownloadModel: @escaping (ASRModelID, String) -> Void,
-        onLoadModel: @escaping (ASRModelID) -> Void,
         onPermissionsRefreshed: @escaping () -> Void = {},
         onHotkeyCaptureActiveChanged: @escaping (Bool) -> Void = { _ in },
         onCheckForUpdates: @escaping () -> Void = {},
@@ -199,9 +176,6 @@ public struct SettingsView: View {
     ) {
         self.appState = appState
         self.updateState = updateState
-        self.onSelectModel = onSelectModel
-        self.onDownloadModel = onDownloadModel
-        self.onLoadModel = onLoadModel
         self.onPermissionsRefreshed = onPermissionsRefreshed
         self.onHotkeyCaptureActiveChanged = onHotkeyCaptureActiveChanged
         self.onCheckForUpdates = onCheckForUpdates
@@ -212,7 +186,6 @@ public struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 permissionsSection
-                asrModelSection
                 llmSection
                 hotkeysSection
                 historySection
@@ -220,15 +193,11 @@ public struct SettingsView: View {
             }
             .padding(20)
         }
-        .frame(minWidth: 560, idealWidth: 620, minHeight: 620, idealHeight: 740)
+        .frame(minWidth: 560, idealWidth: 620, minHeight: 580, idealHeight: 700)
         .onAppear {
             viewModel.refreshPermissions(onRefreshed: onPermissionsRefreshed)
             viewModel.loadKeychainState()
-            viewModel.loadManifestURL(for: appState.activeModel)
             viewModel.glossaryText = appState.glossary.joined(separator: "\n")
-        }
-        .onChange(of: appState.activeModel) { _, newModel in
-            viewModel.loadManifestURL(for: newModel)
         }
         .onDisappear {
             viewModel.stopHotkeyRecording()
@@ -313,120 +282,7 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - 2. ASR Model
-
-    private var asrModelSection: some View {
-        let selected = appState.activeModel
-        let isDownloaded = AppState.isModelDownloaded(selected)
-        let isLoaded = appState.loadedModel == selected
-        let downloadProgress = appState.downloadProgressByModel[selected]
-
-        return GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Label("ASR Model", systemImage: "waveform")
-                        .font(.headline)
-                    Spacer()
-                    modelStatusBadge(
-                        isDownloaded: isDownloaded,
-                        isLoaded: isLoaded,
-                        isLoading: appState.isModelLoading,
-                        isDownloading: downloadProgress != nil
-                    )
-                }
-
-                Picker("Active Model", selection: Binding(
-                    get: { appState.activeModel },
-                    set: { newModel in
-                        appState.activeModel = newModel
-                        onSelectModel(newModel)
-                    }
-                )) {
-                    ForEach(ASRModelID.allCases) { model in
-                        Text(model.displayName).tag(model)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Model Manifest URL")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 8) {
-                        TextField("https://.../manifest.json", text: $viewModel.manifestURL)
-                            .textFieldStyle(.roundedBorder)
-                            .onChange(of: viewModel.manifestURL) { _, newValue in
-                                viewModel.persistManifestURL(newValue, for: appState.activeModel)
-                            }
-
-                        Button(isDownloaded ? "Re-download" : "Download Model") {
-                            let trimmed = viewModel.manifestURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                            onDownloadModel(selected, trimmed)
-                        }
-                        .disabled(
-                            downloadProgress != nil
-                            || viewModel.manifestURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || !appState.workerReady
-                        )
-
-                        if isDownloaded && !isLoaded && !appState.isModelLoading {
-                            Button("Load") {
-                                onLoadModel(selected)
-                            }
-                            .disabled(!appState.workerReady)
-                        }
-                    }
-                }
-
-                if let progress = downloadProgress {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ProgressView(value: progress, total: 1.0)
-                        Text("Downloading \(selected.displayName): \(Int((progress * 100).rounded()))%")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if !appState.workerReady {
-                    Text("Worker is starting or unavailable.")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-
-                if let error = appState.lastError, !error.isEmpty {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-            }
-            .padding(4)
-        }
-    }
-
-    private func modelStatusBadge(
-        isDownloaded: Bool,
-        isLoaded: Bool,
-        isLoading: Bool,
-        isDownloading: Bool
-    ) -> some View {
-        let (label, color): (String, Color) = {
-            if isDownloading { return ("Downloading…", .blue) }
-            if isLoading { return ("Loading…", .blue) }
-            if isLoaded { return ("Ready", .green) }
-            if isDownloaded { return ("Downloaded", .teal) }
-            return ("Not Downloaded", .orange)
-        }()
-
-        return Text(label)
-            .font(.caption.weight(.semibold))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(color.opacity(0.15))
-            .foregroundStyle(color)
-            .clipShape(Capsule())
-    }
-
-    // MARK: - 3. LLM Post-Processing
+    // MARK: - 2. LLM Post-Processing
 
     private var llmSection: some View {
         GroupBox {
@@ -630,13 +486,6 @@ public struct SettingsView: View {
     private func historyRow(_ record: DictationRecord) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Text(record.model.displayName)
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.15))
-                    .clipShape(Capsule())
-
                 Text("ASR: \(record.asrMs) ms")
                     .font(.caption)
                     .foregroundStyle(.secondary)

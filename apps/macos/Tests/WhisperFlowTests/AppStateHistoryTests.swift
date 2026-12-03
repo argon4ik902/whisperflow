@@ -59,7 +59,7 @@ struct AppStateHistoryTests {
         first.toggleHotkey = KeyCombo(keyCode: 49, modifierFlagsRawValue: KeyCombo.commandModifierMask)
 
         let reloaded = AppState(defaults: defaults)
-        #expect(reloaded.activeModel == .gigaamMultilingualV2)
+        #expect(reloaded.activeModel == .gigaamV4)
         #expect(reloaded.llmEnabled)
         #expect(reloaded.llmBaseURL == "https://openrouter.ai/api/v1")
         #expect(reloaded.llmModel == "deepseek/deepseek-chat")
