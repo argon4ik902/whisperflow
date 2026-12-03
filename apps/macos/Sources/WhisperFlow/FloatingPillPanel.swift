@@ -241,12 +241,12 @@ struct FloatingPillView: View {
             case .hidden:
                 EmptyView()
 
-            case .loadingModel(let name):
+            case .loadingModel:
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
                         .colorScheme(.dark)
-                    Text("Loading \(name)…")
+                    Text("Загрузка…")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.white)
                 }
@@ -258,7 +258,7 @@ struct FloatingPillView: View {
                         .fill(Color.red)
                         .frame(width: 8, height: 8)
 
-                    Text("Listening")
+                    Text("Слушаю")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
 
@@ -271,7 +271,7 @@ struct FloatingPillView: View {
                     ProgressView()
                         .controlSize(.small)
                         .colorScheme(.dark)
-                    Text("Transcribing…")
+                    Text("Распознаю…")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.white)
                 }
@@ -282,7 +282,7 @@ struct FloatingPillView: View {
                     ProgressView()
                         .controlSize(.small)
                         .colorScheme(.dark)
-                    Text("Polishing…")
+                    Text("Обрабатываю…")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.white)
                 }

@@ -6,6 +6,28 @@ import SwiftUI
 import WhisperFlow
 
 @MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var onReopenMainWindow: (() -> Void)?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            onReopenMainWindow?()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        return true
+    }
+}
+
+@MainActor
 final class AppCoordinator: ObservableObject {
     let appState: AppState
     let updateDriver: SparkleUpdateDriver
@@ -15,6 +37,8 @@ final class AppCoordinator: ObservableObject {
 
     @Published var transientError: String?
     @Published private(set) var hotkeyTapActive = false
+    @Published var selectedSection: SidebarSection = .home
+    @Published var selectedSettingsTab: SettingsTab = .hotkeys
 
     private var cancellables: Set<AnyCancellable> = []
     private var errorDismissTask: Task<Void, Never>?
@@ -27,7 +51,8 @@ final class AppCoordinator: ObservableObject {
         self.workerBridge = WorkerBridge(executableURL: Self.resolveWorkerExecutableURL())
         self.hotkeyMonitor = HotkeyMonitor(
             hold: appState.holdHotkey,
-            toggle: appState.toggleHotkey
+            toggle: appState.toggleHotkey,
+            pasteLast: appState.pasteLastHotkey
         )
         self.pillController = FloatingPillController()
 
@@ -88,13 +113,6 @@ final class AppCoordinator: ObservableObject {
         return nil
     }
 
-    func selectModel(_ model: ASRModelID) {
-        if appState.activeModel != model {
-            appState.activeModel = model
-        }
-        loadModelIfReady(model)
-    }
-
     func loadModelIfReady(_ model: ASRModelID) {
         guard appState.workerReady else { return }
         guard AppState.isModelDownloaded(model) else { return }
@@ -106,15 +124,28 @@ final class AppCoordinator: ObservableObject {
         workerBridge.send(.loadModel(model: model))
     }
 
-    func downloadModel(_ model: ASRModelID, manifestURL: String) {
-        let trimmed = manifestURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            showTransientError("Manifest URL is required to download \(model.displayName).")
+    func pasteLastTranscription(fromAppUI: Bool = false) {
+        guard let latest = appState.history.first?.finalText,
+              !latest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            showTransientError("История переводов пуста")
             return
         }
-        appState.lastError = nil
-        appState.downloadProgressByModel[model] = 0.0
-        workerBridge.send(.downloadModel(model: model, manifestURL: trimmed))
+        pasteText(latest, fromAppUI: fromAppUI)
+    }
+
+    func pasteText(_ text: String, fromAppUI: Bool = false) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        if fromAppUI && NSApp.isActive {
+            NSApp.hide(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                PasteInjector.inject(text: text)
+            }
+        } else {
+            PasteInjector.inject(text: text)
+        }
     }
 
     func restartHotkeyMonitorIfNeeded() {
@@ -210,7 +241,11 @@ final class AppCoordinator: ObservableObject {
             .dropFirst()
             .sink { [weak self] newHold in
                 guard let self else { return }
-                self.applyUpdatedHotkeys(hold: newHold, toggle: self.appState.toggleHotkey)
+                self.applyUpdatedHotkeys(
+                    hold: newHold,
+                    toggle: self.appState.toggleHotkey,
+                    pasteLast: self.appState.pasteLastHotkey
+                )
             }
             .store(in: &cancellables)
 
@@ -218,7 +253,23 @@ final class AppCoordinator: ObservableObject {
             .dropFirst()
             .sink { [weak self] newToggle in
                 guard let self else { return }
-                self.applyUpdatedHotkeys(hold: self.appState.holdHotkey, toggle: newToggle)
+                self.applyUpdatedHotkeys(
+                    hold: self.appState.holdHotkey,
+                    toggle: newToggle,
+                    pasteLast: self.appState.pasteLastHotkey
+                )
+            }
+            .store(in: &cancellables)
+
+        appState.$pasteLastHotkey
+            .dropFirst()
+            .sink { [weak self] newPasteLast in
+                guard let self else { return }
+                self.applyUpdatedHotkeys(
+                    hold: self.appState.holdHotkey,
+                    toggle: self.appState.toggleHotkey,
+                    pasteLast: newPasteLast
+                )
             }
             .store(in: &cancellables)
 
@@ -243,8 +294,8 @@ final class AppCoordinator: ObservableObject {
             .store(in: &cancellables)
     }
 
-    private func applyUpdatedHotkeys(hold: KeyCombo, toggle: KeyCombo) {
-        hotkeyMonitor.updateBindings(hold: hold, toggle: toggle)
+    private func applyUpdatedHotkeys(hold: KeyCombo, toggle: KeyCombo, pasteLast: KeyCombo) {
+        hotkeyMonitor.updateBindings(hold: hold, toggle: toggle, pasteLast: pasteLast)
         if hotkeyMonitor.currentPhase != .idle {
             hotkeyMonitor.resetToIdle()
             if appState.phase.isRecording {
@@ -331,6 +382,10 @@ final class AppCoordinator: ObservableObject {
             appState.audioBands = Array(repeating: 0, count: 7)
             workerBridge.send(.cancelRecording)
 
+        case .pasteLast:
+            pasteLastTranscription(fromAppUI: false)
+            return
+
         case .none:
             return
         }
@@ -366,102 +421,61 @@ final class AppCoordinator: ObservableObject {
         )
     }
 
-    var menuBarIconName: String {
-        switch appState.phase {
-        case .idle:
-            return "waveform"
-        case .recordingHold, .recordingToggle:
-            return "mic.fill"
-        case .processing:
-            return "ellipsis.circle"
-        }
-    }
-
     var statusDescription: String {
         switch appState.phase {
         case .recordingHold, .recordingToggle:
-            return "Listening…"
+            return "Слушаю…"
         case .processing:
             switch appState.processingState {
             case .polishing:
-                return "Polishing…"
+                return "Обрабатываю…"
             case .transcribing, .none:
-                return "Transcribing…"
+                return "Распознаю…"
             }
         case .idle:
             if !hotkeyTapActive && !hotkeyCaptureActive {
-                return "Accessibility permission required"
+                return "Требуется Accessibility"
             }
             if appState.isModelLoading {
-                return "Loading…"
+                return "Загрузка…"
             }
             if appState.loadedModel != nil {
-                return "Ready"
+                return "Готов к диктовке"
             }
             if !appState.workerReady {
-                return "Starting…"
+                return "Запуск…"
             }
-            return "Not ready"
+            return "Не готов"
         }
     }
 }
 
 @main
 struct WhisperFlowApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var coordinator = AppCoordinator()
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        MenuBarExtra {
-            Text(coordinator.statusDescription)
-                .font(.caption)
-
-            if let available = coordinator.updateDriver.state.availableVersion {
-                Divider()
-
-                Button("Update to v\(available)…") {
-                    coordinator.updateDriver.checkForUpdates()
-                }
-            }
-
-            Divider()
-
-            Toggle("LLM Post-Processing", isOn: Binding(
-                get: { coordinator.appState.llmEnabled },
-                set: { coordinator.appState.llmEnabled = $0 }
-            ))
-
-            Divider()
-
-            Button("Open Settings…") {
-                openWindow(id: "settings")
-                NSApp.activate(ignoringOtherApps: true)
-            }
-            .keyboardShortcut(",", modifiers: .command)
-
-            Button("Check for Updates…") {
-                coordinator.updateDriver.checkForUpdates()
-            }
-            .disabled(!coordinator.updateDriver.state.canCheckForUpdates)
-
-            Button("Quit WhisperFlow") {
-                coordinator.shutdown()
-                NSApp.terminate(nil)
-            }
-            .keyboardShortcut("q", modifiers: .command)
-        } label: {
-            Image(systemName: coordinator.menuBarIconName)
-        }
-
-        Window("WhisperFlow Settings", id: "settings") {
-            SettingsView(
+        Window("WhisperFlow", id: "main") {
+            MainWindowView(
                 appState: coordinator.appState,
                 updateState: coordinator.updateDriver.state,
+                selectedSection: $coordinator.selectedSection,
+                selectedSettingsTab: $coordinator.selectedSettingsTab,
+                statusDescription: coordinator.statusDescription,
+                hotkeyTapActive: coordinator.hotkeyTapActive,
                 onPermissionsRefreshed: {
                     coordinator.restartHotkeyMonitorIfNeeded()
                 },
                 onHotkeyCaptureActiveChanged: { active in
                     coordinator.setHotkeyCaptureActive(active)
+                },
+                onPasteLast: {
+                    coordinator.pasteLastTranscription(fromAppUI: true)
+                },
+                onPasteText: { text in
+                    coordinator.pasteText(text, fromAppUI: true)
                 },
                 onCheckForUpdates: {
                     coordinator.updateDriver.checkForUpdates()
@@ -470,7 +484,58 @@ struct WhisperFlowApp: App {
                     coordinator.updateDriver.setAutomaticallyChecksForUpdates(enabled)
                 }
             )
+            .onAppear {
+                appDelegate.onReopenMainWindow = {
+                    openWindow(id: "main")
+                }
+            }
         }
-        .windowResizability(.contentSize)
+        .defaultSize(width: 880, height: 620)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Проверить обновления…") {
+                    coordinator.updateDriver.checkForUpdates()
+                }
+                .disabled(!coordinator.updateDriver.state.canCheckForUpdates)
+            }
+
+            CommandGroup(replacing: .appSettings) {
+                Button("Настройки…") {
+                    coordinator.selectedSection = .settings
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+
+            CommandGroup(after: .pasteboard) {
+                Divider()
+                Button("Вставить последний перевод") {
+                    coordinator.pasteLastTranscription(fromAppUI: true)
+                }
+                .keyboardShortcut("z", modifiers: [.option, .shift])
+                .disabled(coordinator.appState.history.isEmpty)
+            }
+
+            CommandGroup(after: .sidebar) {
+                Button("Главная") {
+                    coordinator.selectedSection = .home
+                    openWindow(id: "main")
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("История") {
+                    coordinator.selectedSection = .history
+                    openWindow(id: "main")
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Button("Словарь") {
+                    coordinator.selectedSection = .dictionary
+                    openWindow(id: "main")
+                }
+                .keyboardShortcut("3", modifiers: .command)
+            }
+        }
     }
 }

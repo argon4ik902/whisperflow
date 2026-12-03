@@ -95,6 +95,11 @@ cp "$INFO_PLIST" "$CONTENTS_DIR/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$CONTENTS_DIR/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$CONTENTS_DIR/Info.plist"
 
+APP_ICON="$ROOT_DIR/apps/macos/Resources/AppIcon.icns"
+if [[ -f "$APP_ICON" ]]; then
+    cp "$APP_ICON" "$RESOURCES_DIR/AppIcon.icns"
+fi
+
 printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
 cp "$SWIFT_APP_BIN" "$MACOS_DIR/WhisperFlow"
 chmod 755 "$MACOS_DIR/WhisperFlow"

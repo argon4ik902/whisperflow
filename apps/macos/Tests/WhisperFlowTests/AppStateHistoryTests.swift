@@ -169,4 +169,20 @@ struct AppStateHistoryTests {
         #expect(state.loadedModel == nil)
         #expect(!state.isModelLoading)
     }
+
+    @Test("Dictionary add deduplicates case-insensitively and remove deletes term")
+    func testGlossaryWordManagement() {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let state = AppState(defaults: defaults)
+        #expect(state.addGlossaryTerm("  ClickHouse  "))
+        #expect(!state.addGlossaryTerm("clickhouse"))
+        #expect(!state.addGlossaryTerm("   "))
+        #expect(state.addGlossaryTerm("Kubernetes"))
+        #expect(state.glossary == ["ClickHouse", "Kubernetes"])
+
+        state.removeGlossaryTerm("ClickHouse")
+        #expect(state.glossary == ["Kubernetes"])
+    }
 }

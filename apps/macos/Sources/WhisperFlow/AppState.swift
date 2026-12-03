@@ -30,6 +30,11 @@ public struct KeyCombo: Codable, Equatable, Sendable {
         modifierFlagsRawValue: controlModifierMask
     )
 
+    public static let defaultPasteLast = KeyCombo(
+        keyCode: 6,
+        modifierFlagsRawValue: optionModifierMask | shiftModifierMask
+    )
+
     public var displayString: String {
         var parts: [String] = []
         if modifierFlagsRawValue & Self.controlModifierMask != 0 { parts.append("⌃") }
@@ -41,15 +46,51 @@ public struct KeyCombo: Codable, Equatable, Sendable {
         if let keyCode {
             parts.append(Self.keyName(for: keyCode))
         }
-        return parts.isEmpty ? "Unassigned" : parts.joined(separator: " ")
+        return parts.isEmpty ? "Не задано" : parts.joined(separator: " ")
     }
 
     private static func keyName(for keyCode: UInt16) -> String {
         switch keyCode {
-        case 49: return "Space"
+        case 0: return "A"
+        case 1: return "S"
+        case 2: return "D"
+        case 3: return "F"
+        case 4: return "H"
+        case 5: return "G"
+        case 6: return "Z"
+        case 7: return "X"
+        case 8: return "C"
+        case 9: return "V"
+        case 11: return "B"
+        case 12: return "Q"
+        case 13: return "W"
+        case 14: return "E"
+        case 15: return "R"
+        case 16: return "Y"
+        case 17: return "T"
+        case 18: return "1"
+        case 19: return "2"
+        case 20: return "3"
+        case 21: return "4"
+        case 22: return "6"
+        case 23: return "5"
+        case 25: return "9"
+        case 26: return "7"
+        case 28: return "8"
+        case 29: return "0"
+        case 31: return "O"
+        case 32: return "U"
+        case 34: return "I"
+        case 35: return "P"
         case 36, 76: return "Enter"
-        case 53: return "Esc"
+        case 37: return "L"
+        case 38: return "J"
+        case 40: return "K"
+        case 45: return "N"
+        case 46: return "M"
         case 48: return "Tab"
+        case 49: return "Space"
+        case 53: return "Esc"
         default: return "Key(\(keyCode))"
         }
     }
@@ -105,6 +146,7 @@ public final class AppState: ObservableObject {
         static let glossary = "whisperflow.glossary"
         static let holdHotkey = "whisperflow.holdHotkey"
         static let toggleHotkey = "whisperflow.toggleHotkey"
+        static let pasteLastHotkey = "whisperflow.pasteLastHotkey"
         static let history = "whisperflow.history"
     }
 
@@ -143,6 +185,10 @@ public final class AppState: ObservableObject {
         didSet { persistCodable(toggleHotkey, forKey: DefaultsKey.toggleHotkey) }
     }
 
+    @Published public var pasteLastHotkey: KeyCombo {
+        didSet { persistCodable(pasteLastHotkey, forKey: DefaultsKey.pasteLastHotkey) }
+    }
+
     @Published public var history: [DictationRecord] {
         didSet { persistCodable(history, forKey: DefaultsKey.history) }
     }
@@ -170,11 +216,26 @@ public final class AppState: ObservableObject {
         self.glossary = defaults.stringArray(forKey: DefaultsKey.glossary) ?? []
         self.holdHotkey = Self.decodeCodable(KeyCombo.self, from: defaults, key: DefaultsKey.holdHotkey) ?? .defaultHold
         self.toggleHotkey = Self.decodeCodable(KeyCombo.self, from: defaults, key: DefaultsKey.toggleHotkey) ?? .defaultToggle
+        self.pasteLastHotkey = Self.decodeCodable(KeyCombo.self, from: defaults, key: DefaultsKey.pasteLastHotkey) ?? .defaultPasteLast
 
         let restoredHistory = Self.decodeCodable([DictationRecord].self, from: defaults, key: DefaultsKey.history) ?? []
         self.history = Array(restoredHistory.prefix(Self.maxHistoryCount))
 
         self.isRestoring = false
+    }
+
+    @discardableResult
+    public func addGlossaryTerm(_ rawTerm: String) -> Bool {
+        let trimmed = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let exists = glossary.contains { $0.compare(trimmed, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
+        guard !exists else { return false }
+        glossary.append(trimmed)
+        return true
+    }
+
+    public func removeGlossaryTerm(_ term: String) {
+        glossary.removeAll { $0 == term }
     }
 
     public func appendHistory(_ record: DictationRecord) {

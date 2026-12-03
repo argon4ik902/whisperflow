@@ -128,4 +128,34 @@ struct HotkeyMonitorTests {
         #expect(up == HotkeyTransition(action: .stopRecording, swallowEvent: false))
         #expect(monitor.currentPhase == .processing)
     }
+
+    @Test("Default Option+Shift+Z triggers pasteLast only when idle")
+    func testPasteLastHotkeyTriggersOnlyWhenIdle() {
+        let monitor = HotkeyMonitor()
+        #expect(KeyCombo.defaultPasteLast.displayString == "⌥ ⇧ Z")
+
+        let pasteWhenIdle = monitor.processEvent(
+            type: .keyDown,
+            keyCode: 6,
+            flagsRawValue: KeyCombo.optionModifierMask | KeyCombo.shiftModifierMask,
+            isAutoRepeat: false
+        )
+        #expect(pasteWhenIdle == HotkeyTransition(action: .pasteLast, swallowEvent: true))
+        #expect(monitor.currentPhase == .idle)
+
+        // While recording, Option+Shift+Z should not trigger pasteLast
+        _ = monitor.processEvent(
+            type: .keyDown,
+            keyCode: 49,
+            flagsRawValue: KeyCombo.controlModifierMask,
+            isAutoRepeat: false
+        )
+        let pasteWhileRecording = monitor.processEvent(
+            type: .keyDown,
+            keyCode: 6,
+            flagsRawValue: KeyCombo.optionModifierMask | KeyCombo.shiftModifierMask,
+            isAutoRepeat: false
+        )
+        #expect(pasteWhileRecording == HotkeyTransition(action: .none, swallowEvent: false))
+    }
 }

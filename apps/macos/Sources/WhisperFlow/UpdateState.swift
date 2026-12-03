@@ -26,9 +26,9 @@ public final class UpdateState: ObservableObject {
 
     public var statusLabel: String {
         if let availableVersion {
-            return "Update v\(availableVersion) available"
+            return "Доступна v\(availableVersion)"
         }
-        return "Up to date"
+        return "Актуальная версия"
     }
 
     public func markUpdateAvailable(version: String) {

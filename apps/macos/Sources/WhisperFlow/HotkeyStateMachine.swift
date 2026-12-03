@@ -29,6 +29,7 @@ public enum HotkeyAction: Equatable, Sendable {
     case startRecording
     case stopRecording
     case cancelRecording
+    case pasteLast
     case none
 }
 

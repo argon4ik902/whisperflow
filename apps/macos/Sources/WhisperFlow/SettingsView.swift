@@ -6,17 +6,13 @@ import SwiftUI
 enum HotkeySlot: Equatable, Sendable {
     case hold
     case toggle
+    case pasteLast
 }
 
 @MainActor
 final class SettingsViewModel: ObservableObject {
     @Published var microphoneStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     @Published var accessibilityGranted: Bool = AXIsProcessTrusted()
-    @Published var apiKeyInput: String = ""
-    @Published var hasStoredAPIKey: Bool = false
-    @Published var apiKeyStatusMessage: String?
-    @Published var glossaryText: String = ""
-    @Published var copiedRecordID: UUID?
     @Published var activeRecorderSlot: HotkeySlot?
 
     private var hotkeyMonitorToken: Any?
@@ -28,47 +24,6 @@ final class SettingsViewModel: ObservableObject {
         microphoneStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         accessibilityGranted = AXIsProcessTrusted()
         onRefreshed()
-    }
-
-    func loadKeychainState() {
-        if let existing = KeychainStore.loadAPIKey(), !existing.isEmpty {
-            hasStoredAPIKey = true
-            apiKeyInput = existing
-        } else {
-            hasStoredAPIKey = false
-            apiKeyInput = ""
-        }
-    }
-
-    func saveAPIKey() {
-        let trimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        do {
-            try KeychainStore.saveAPIKey(trimmed)
-            hasStoredAPIKey = true
-            apiKeyStatusMessage = "API key saved."
-        } catch {
-            apiKeyStatusMessage = "Failed to save API key: \(error)"
-        }
-    }
-
-    func clearAPIKey() {
-        KeychainStore.deleteAPIKey()
-        apiKeyInput = ""
-        hasStoredAPIKey = false
-        apiKeyStatusMessage = "API key cleared."
-    }
-
-    func copyToPasteboard(_ text: String, recordID: UUID) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        copiedRecordID = recordID
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if self?.copiedRecordID == recordID {
-                self?.copiedRecordID = nil
-            }
-        }
     }
 
     func startHotkeyRecording(
@@ -159,6 +114,7 @@ final class SettingsViewModel: ObservableObject {
 public struct SettingsView: View {
     @ObservedObject private var appState: AppState
     @ObservedObject private var updateState: UpdateState
+    @Binding private var selectedTab: SettingsTab
     @StateObject private var viewModel = SettingsViewModel()
 
     private let onPermissionsRefreshed: () -> Void
@@ -169,6 +125,7 @@ public struct SettingsView: View {
     public init(
         appState: AppState,
         updateState: UpdateState = UpdateState(),
+        selectedTab: Binding<SettingsTab> = .constant(.hotkeys),
         onPermissionsRefreshed: @escaping () -> Void = {},
         onHotkeyCaptureActiveChanged: @escaping (Bool) -> Void = { _ in },
         onCheckForUpdates: @escaping () -> Void = {},
@@ -176,6 +133,7 @@ public struct SettingsView: View {
     ) {
         self.appState = appState
         self.updateState = updateState
+        self._selectedTab = selectedTab
         self.onPermissionsRefreshed = onPermissionsRefreshed
         self.onHotkeyCaptureActiveChanged = onHotkeyCaptureActiveChanged
         self.onCheckForUpdates = onCheckForUpdates
@@ -183,21 +141,43 @@ public struct SettingsView: View {
     }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                permissionsSection
-                llmSection
-                hotkeysSection
-                historySection
-                updatesSection
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Настройки")
+                    .font(.title2.bold())
+
+                Picker("Раздел настроек", selection: $selectedTab) {
+                    ForEach(SettingsTab.allCases) { tab in
+                        Text(tab.title).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
             }
-            .padding(20)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+
+            Divider()
+
+            Group {
+                switch selectedTab {
+                case .hotkeys:
+                    hotkeysTab
+                case .permissions:
+                    permissionsTab
+                case .ai:
+                    aiTab
+                case .updates:
+                    updatesTab
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 560, idealWidth: 620, minHeight: 580, idealHeight: 700)
         .onAppear {
             viewModel.refreshPermissions(onRefreshed: onPermissionsRefreshed)
-            viewModel.loadKeychainState()
-            viewModel.glossaryText = appState.glossary.joined(separator: "\n")
+        }
+        .onChange(of: selectedTab) { _, _ in
+            viewModel.stopHotkeyRecording()
         }
         .onDisappear {
             viewModel.stopHotkeyRecording()
@@ -207,203 +187,13 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - 1. Permissions
+    // MARK: - 1. Hotkeys
 
-    @ViewBuilder
-    private var permissionsSection: some View {
-        let micGranted = viewModel.microphoneStatus == .authorized
-        let allGranted = micGranted && viewModel.accessibilityGranted
-
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Label("Permissions", systemImage: allGranted ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
-                        .font(.headline)
-                        .foregroundStyle(allGranted ? .green : .orange)
-                    Spacer()
-                    Button("Refresh") {
-                        viewModel.refreshPermissions(onRefreshed: onPermissionsRefreshed)
-                    }
-                    .controlSize(.small)
-                }
-
-                if !allGranted {
-                    Text("WhisperFlow requires Microphone access for dictation and Accessibility access for global hotkeys and pasting text.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                HStack {
-                    permissionBadge(title: "Microphone", granted: micGranted)
-                    Spacer()
-                    if viewModel.microphoneStatus == .notDetermined {
-                        Button("Request Access") {
-                            AVCaptureDevice.requestAccess(for: .audio) { _ in
-                                Task { @MainActor in
-                                    viewModel.refreshPermissions(onRefreshed: onPermissionsRefreshed)
-                                }
-                            }
-                        }
-                        .controlSize(.small)
-                    }
-                    if !micGranted {
-                        Button("Open Microphone Settings") {
-                            openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
-                        }
-                        .controlSize(.small)
-                    }
-                }
-
-                HStack {
-                    permissionBadge(title: "Accessibility", granted: viewModel.accessibilityGranted)
-                    Spacer()
-                    if !viewModel.accessibilityGranted {
-                        Button("Open Accessibility Settings") {
-                            openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-                        }
-                        .controlSize(.small)
-                    }
-                }
-            }
-            .padding(4)
-        }
-    }
-
-    private func permissionBadge(title: String, granted: Bool) -> some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(granted ? Color.green : Color.orange)
-                .frame(width: 8, height: 8)
-            Text(title)
-                .font(.subheadline)
-            Text(granted ? "Granted" : "Not Granted")
-                .font(.caption)
-                .foregroundStyle(granted ? .green : .orange)
-        }
-    }
-
-    // MARK: - 2. LLM Post-Processing
-
-    private var llmSection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Label("LLM Post-Processing (Optional)", systemImage: "sparkles")
-                        .font(.headline)
-                    Spacer()
-                    Toggle("Enable", isOn: $appState.llmEnabled)
-                        .toggleStyle(.switch)
-                        .labelsHidden()
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("API Key")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(viewModel.hasStoredAPIKey ? "Saved in Keychain" : "Not set")
-                            .font(.caption)
-                            .foregroundStyle(viewModel.hasStoredAPIKey ? .green : .secondary)
-                    }
-
-                    HStack(spacing: 8) {
-                        SecureField("sk-...", text: $viewModel.apiKeyInput)
-                            .textFieldStyle(.roundedBorder)
-
-                        Button("Save") {
-                            viewModel.saveAPIKey()
-                        }
-                        .disabled(viewModel.apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                        Button("Clear") {
-                            viewModel.clearAPIKey()
-                        }
-                        .disabled(!viewModel.hasStoredAPIKey && viewModel.apiKeyInput.isEmpty)
-                    }
-
-                    if let status = viewModel.apiKeyStatusMessage {
-                        Text(status)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Base URL")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        TextField(AppState.defaultLLMBaseURL, text: $appState.llmBaseURL)
-                            .textFieldStyle(.roundedBorder)
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Model")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        TextField(AppState.defaultLLMModel, text: $appState.llmModel)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 170)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("System Prompt")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Reset Default") {
-                            appState.systemPrompt = AppState.defaultSystemPrompt
-                        }
-                        .controlSize(.mini)
-                    }
-                    TextEditor(text: $appState.systemPrompt)
-                        .font(.system(size: 12, design: .monospaced))
-                        .frame(minHeight: 74, maxHeight: 110)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
-                        )
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Glossary (one term per line or comma-separated)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextEditor(text: $viewModel.glossaryText)
-                        .font(.system(size: 12, design: .monospaced))
-                        .frame(minHeight: 54, maxHeight: 84)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
-                        )
-                        .onChange(of: viewModel.glossaryText) { _, newValue in
-                            let terms = newValue
-                                .split { $0 == "\n" || $0 == "," }
-                                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                                .filter { !$0.isEmpty }
-                            if terms != appState.glossary {
-                                appState.glossary = terms
-                            }
-                        }
-                }
-            }
-            .padding(4)
-        }
-    }
-
-    // MARK: - 4. Hotkeys
-
-    private var hotkeysSection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                Label("Hotkeys", systemImage: "keyboard")
-                    .font(.headline)
-
+    private var hotkeysTab: some View {
+        Form {
+            Section {
                 HotkeyRecorderRow(
-                    title: "Hold to Dictate",
+                    title: "Удерживать для диктовки",
                     combo: $appState.holdHotkey,
                     defaultCombo: .defaultHold,
                     isRecording: viewModel.activeRecorderSlot == .hold,
@@ -421,7 +211,7 @@ public struct SettingsView: View {
                 )
 
                 HotkeyRecorderRow(
-                    title: "Toggle Dictation",
+                    title: "Переключатель диктовки",
                     combo: $appState.toggleHotkey,
                     defaultCombo: .defaultToggle,
                     isRecording: viewModel.activeRecorderSlot == .toggle,
@@ -438,138 +228,162 @@ public struct SettingsView: View {
                     }
                 )
 
-                Text("Note for Fn key: System Settings → Keyboard → Press 🌐 key to: Do Nothing")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HotkeyRecorderRow(
+                    title: "Вставить последний перевод",
+                    combo: $appState.pasteLastHotkey,
+                    defaultCombo: .defaultPasteLast,
+                    isRecording: viewModel.activeRecorderSlot == .pasteLast,
+                    onStartRecording: {
+                        viewModel.startHotkeyRecording(
+                            slot: .pasteLast,
+                            onCaptureActiveChanged: onHotkeyCaptureActiveChanged
+                        ) { captured in
+                            appState.pasteLastHotkey = captured
+                        }
+                    },
+                    onStopRecording: {
+                        viewModel.stopHotkeyRecording()
+                    }
+                )
+            } header: {
+                Text("Глобальные сочетания клавиш")
+            } footer: {
+                Text("Для клавиши Fn: Системные настройки → Клавиатура → Нажатие 🌐: «Ничего не делать».")
             }
-            .padding(4)
         }
+        .formStyle(.grouped)
     }
 
-    // MARK: - 5. Recent History
+    // MARK: - 2. Permissions
 
-    private var historySection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
+    private var permissionsTab: some View {
+        let micGranted = viewModel.microphoneStatus == .authorized
+
+        return Form {
+            Section {
                 HStack {
-                    Label("Recent History (\(appState.history.count))", systemImage: "clock.arrow.circlepath")
-                        .font(.headline)
+                    permissionBadge(title: "Микрофон", granted: micGranted)
                     Spacer()
-                    if !appState.history.isEmpty {
-                        Button("Clear") {
-                            appState.clearHistory()
+                    if viewModel.microphoneStatus == .notDetermined {
+                        Button("Запросить доступ") {
+                            AVCaptureDevice.requestAccess(for: .audio) { _ in
+                                Task { @MainActor in
+                                    viewModel.refreshPermissions(onRefreshed: onPermissionsRefreshed)
+                                }
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                    if !micGranted {
+                        Button("Открыть настройки") {
+                            openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
                         }
                         .controlSize(.small)
                     }
                 }
 
-                if appState.history.isEmpty {
-                    Text("No dictations yet.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 6)
-                } else {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(appState.history) { record in
-                            historyRow(record)
-                            if record.id != appState.history.last?.id {
-                                Divider()
-                            }
+                HStack {
+                    permissionBadge(title: "Универсальный доступ (Accessibility)", granted: viewModel.accessibilityGranted)
+                    Spacer()
+                    if !viewModel.accessibilityGranted {
+                        Button("Открыть настройки") {
+                            openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
                         }
+                        .controlSize(.small)
                     }
                 }
+
+                HStack {
+                    Spacer()
+                    Button("Обновить статус") {
+                        viewModel.refreshPermissions(onRefreshed: onPermissionsRefreshed)
+                    }
+                    .controlSize(.small)
+                }
+            } header: {
+                Text("Доступ к системе")
+            } footer: {
+                Text("Микрофон нужен для записи голоса, а Универсальный доступ — для глобальных хоткеев и автоматической вставки текста.")
             }
-            .padding(4)
+        }
+        .formStyle(.grouped)
+    }
+
+    private func permissionBadge(title: String, granted: Bool) -> some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(granted ? Color.green : Color.orange)
+                .frame(width: 8, height: 8)
+            Text(title)
+            Text(granted ? "Выдано" : "Не выдано")
+                .font(.caption)
+                .foregroundStyle(granted ? .green : .orange)
         }
     }
 
-    private func historyRow(_ record: DictationRecord) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Text("ASR: \(record.asrMs) ms")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+    // MARK: - 3. AI Settings
 
-                if let llmMs = record.llmMs {
-                    Text("LLM: \(llmMs) ms")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                if let reason = record.llmFallbackReason, !reason.isEmpty {
-                    Text("Fallback: \(reason)")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .lineLimit(1)
-                }
-
-                Spacer()
-
-                Text(record.timestamp, style: .time)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-
-                Button(viewModel.copiedRecordID == record.id ? "Copied" : "Copy") {
-                    viewModel.copyToPasteboard(record.finalText, recordID: record.id)
-                }
-                .controlSize(.mini)
+    private var aiTab: some View {
+        Form {
+            Section("Подключение") {
+                TextField("Base URL", text: $appState.llmBaseURL, prompt: Text(AppState.defaultLLMBaseURL))
+                TextField("Модель", text: $appState.llmModel, prompt: Text(AppState.defaultLLMModel))
             }
 
-            Text(record.finalText)
-                .font(.body)
-                .textSelection(.enabled)
+            Section {
+                TextEditor(text: $appState.systemPrompt)
+                    .font(.system(size: 12, design: .monospaced))
+                    .frame(minHeight: 110)
 
-            if record.rawText != record.finalText {
-                Text("Raw: \(record.rawText)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                HStack {
+                    Text("API-ключ и переключатель ИИ-обработки доступны на вкладке «Главная».")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Сбросить по умолчанию") {
+                        appState.systemPrompt = AppState.defaultSystemPrompt
+                    }
+                    .controlSize(.small)
+                }
+            } header: {
+                Text("Системный промпт")
             }
         }
+        .formStyle(.grouped)
     }
 
-    // MARK: - 6. Updates
+    // MARK: - 4. Updates
 
-    private var updatesSection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
+    private var updatesTab: some View {
+        Form {
+            Section("Версия приложения") {
                 HStack {
-                    Label("Updates", systemImage: "arrow.triangle.2.circlepath")
-                        .font(.headline)
-                    Spacer()
-                    let color: Color = updateState.hasAvailableUpdate ? .blue : .green
-                    Text(updateState.statusLabel)
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(color.opacity(0.15))
-                        .foregroundStyle(color)
-                        .clipShape(Capsule())
-                }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("WhisperFlow \(updateState.currentVersion)")
+                            .font(.headline)
+                        Text(updateState.statusLabel)
+                            .font(.caption)
+                            .foregroundStyle(updateState.hasAvailableUpdate ? Color.accentColor : .secondary)
+                    }
 
-                HStack {
-                    Text("Version \(updateState.currentVersion)")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
                     Spacer()
+
                     if let available = updateState.availableVersion {
-                        Button("Update to v\(available)…") {
+                        Button("Обновить до v\(available)…") {
                             onCheckForUpdates()
                         }
                         .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
                         .disabled(!updateState.canCheckForUpdates)
                     } else {
-                        Button("Check for Updates…") {
+                        Button("Проверить обновления…") {
                             onCheckForUpdates()
                         }
-                        .controlSize(.small)
                         .disabled(!updateState.canCheckForUpdates)
                     }
                 }
 
                 Toggle(
-                    "Automatically check for updates",
+                    "Автоматически проверять обновления",
                     isOn: Binding(
                         get: { updateState.automaticallyChecksForUpdates },
                         set: { newValue in
@@ -578,11 +392,10 @@ public struct SettingsView: View {
                         }
                     )
                 )
-                .font(.subheadline)
                 .disabled(!updateState.canCheckForUpdates)
             }
-            .padding(4)
         }
+        .formStyle(.grouped)
     }
 
     private func openSystemSettings(_ urlString: String) {
@@ -605,18 +418,17 @@ private struct HotkeyRecorderRow: View {
     var body: some View {
         HStack {
             Text(title)
-                .font(.subheadline)
 
             Spacer()
 
-            Text(isRecording ? "Press keys… (Esc to cancel)" : combo.displayString)
+            Text(isRecording ? "Нажмите клавиши… (Esc — отмена)" : combo.displayString)
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(isRecording ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12))
                 .clipShape(RoundedRectangle(cornerRadius: 6))
 
-            Button(isRecording ? "Cancel" : "Record") {
+            Button(isRecording ? "Отмена" : "Записать") {
                 if isRecording {
                     onStopRecording()
                 } else {
@@ -625,7 +437,7 @@ private struct HotkeyRecorderRow: View {
             }
             .controlSize(.small)
 
-            Button("Reset") {
+            Button("Сброс") {
                 if isRecording {
                     onStopRecording()
                 }

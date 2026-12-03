@@ -14,7 +14,7 @@ struct UpdateStateTests {
         #expect(state.currentVersion == "0.1.0")
         #expect(state.availableVersion == nil)
         #expect(!state.hasAvailableUpdate)
-        #expect(state.statusLabel == "Up to date")
+        #expect(state.statusLabel == "Актуальная версия")
     }
 
     @Test("Mark and clear available update")
@@ -23,12 +23,12 @@ struct UpdateStateTests {
         state.markUpdateAvailable(version: "0.2.0")
         #expect(state.hasAvailableUpdate)
         #expect(state.availableVersion == "0.2.0")
-        #expect(state.statusLabel == "Update v0.2.0 available")
+        #expect(state.statusLabel == "Доступна v0.2.0")
 
         state.clearAvailableUpdate()
         #expect(!state.hasAvailableUpdate)
         #expect(state.availableVersion == nil)
-        #expect(state.statusLabel == "Up to date")
+        #expect(state.statusLabel == "Актуальная версия")
     }
 
     @Test("Blank version is ignored")

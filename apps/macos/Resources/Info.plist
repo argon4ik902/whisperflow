@@ -6,6 +6,8 @@
 	<string>en</string>
 	<key>CFBundleExecutable</key>
 	<string>WhisperFlow</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.whisperflow.macos</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -20,8 +22,6 @@
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
-	<key>LSUIElement</key>
-	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>WhisperFlow needs access to your microphone to record voice dictation locally on your Mac.</string>
 	<key>SUAllowsAutomaticUpdates</key>

@@ -17,6 +17,7 @@ public final class HotkeyMonitor: @unchecked Sendable {
     private var stateMachine: HotkeyStateMachine
     private var holdBinding: KeyCombo
     private var toggleBinding: KeyCombo
+    private var pasteLastBinding: KeyCombo
     private var isHoldPressed = false
     private var isToggleModifierPressed = false
 
@@ -46,11 +47,13 @@ public final class HotkeyMonitor: @unchecked Sendable {
     public init(
         hold: KeyCombo = .defaultHold,
         toggle: KeyCombo = .defaultToggle,
+        pasteLast: KeyCombo = .defaultPasteLast,
         minimumHoldDuration: TimeInterval = HotkeyStateMachine.defaultMinimumHoldDuration,
         callbackQueue: DispatchQueue = .main
     ) {
         self.holdBinding = hold
         self.toggleBinding = toggle
+        self.pasteLastBinding = pasteLast
         self.stateMachine = HotkeyStateMachine(minimumHoldDuration: minimumHoldDuration)
         self.callbackQueue = callbackQueue
     }
@@ -121,10 +124,15 @@ public final class HotkeyMonitor: @unchecked Sendable {
         }
     }
 
-    public func updateBindings(hold: KeyCombo, toggle: KeyCombo) {
+    public func updateBindings(
+        hold: KeyCombo,
+        toggle: KeyCombo,
+        pasteLast: KeyCombo = .defaultPasteLast
+    ) {
         lock.lock()
         holdBinding = hold
         toggleBinding = toggle
+        pasteLastBinding = pasteLast
         isHoldPressed = false
         isToggleModifierPressed = false
         lock.unlock()
@@ -227,6 +235,14 @@ public final class HotkeyMonitor: @unchecked Sendable {
                 return stateMachine.handle(.holdDown(now: now))
             }
             return HotkeyTransition(action: .none, swallowEvent: false)
+        }
+
+        if stateMachine.phase == .idle,
+           !pasteLastBinding.isModifierOnly,
+           pasteLastBinding.keyCode == keyCode,
+           (pasteLastBinding.modifierFlagsRawValue & Self.relevantModifierMask) == activeModifiers
+        {
+            return HotkeyTransition(action: .pasteLast, swallowEvent: true)
         }
 
         if Self.enterKeyCodes.contains(keyCode) {
