@@ -404,7 +404,7 @@ final class AppCoordinator: ObservableObject {
                 )
             } else if eq.audioDuckingMode != .off {
                 pendingDuckingForCurrentRecording = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                     self?.triggerPendingDuckingIfNeeded()
                 }
             }
