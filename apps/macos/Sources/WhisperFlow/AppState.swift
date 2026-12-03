@@ -1,0 +1,325 @@
+import Combine
+import Foundation
+
+public struct KeyCombo: Codable, Equatable, Sendable {
+    public static let fnModifierMask: UInt64 = 0x0080_0000
+    public static let controlModifierMask: UInt64 = 0x0004_0000
+    public static let shiftModifierMask: UInt64 = 0x0002_0000
+    public static let optionModifierMask: UInt64 = 0x0008_0000
+    public static let commandModifierMask: UInt64 = 0x0010_0000
+
+    public var keyCode: UInt16?
+    public var modifierFlagsRawValue: UInt64
+
+    public init(keyCode: UInt16?, modifierFlagsRawValue: UInt64) {
+        self.keyCode = keyCode
+        self.modifierFlagsRawValue = modifierFlagsRawValue
+    }
+
+    public var isModifierOnly: Bool {
+        keyCode == nil
+    }
+
+    public static let defaultHold = KeyCombo(
+        keyCode: nil,
+        modifierFlagsRawValue: fnModifierMask
+    )
+
+    public static let defaultToggle = KeyCombo(
+        keyCode: 49,
+        modifierFlagsRawValue: controlModifierMask
+    )
+
+    public var displayString: String {
+        var parts: [String] = []
+        if modifierFlagsRawValue & Self.controlModifierMask != 0 { parts.append("⌃") }
+        if modifierFlagsRawValue & Self.optionModifierMask != 0 { parts.append("⌥") }
+        if modifierFlagsRawValue & Self.shiftModifierMask != 0 { parts.append("⇧") }
+        if modifierFlagsRawValue & Self.commandModifierMask != 0 { parts.append("⌘") }
+        if modifierFlagsRawValue & Self.fnModifierMask != 0 { parts.append("Fn") }
+
+        if let keyCode {
+            parts.append(Self.keyName(for: keyCode))
+        }
+        return parts.isEmpty ? "Unassigned" : parts.joined(separator: " ")
+    }
+
+    private static func keyName(for keyCode: UInt16) -> String {
+        switch keyCode {
+        case 49: return "Space"
+        case 36, 76: return "Enter"
+        case 53: return "Esc"
+        case 48: return "Tab"
+        default: return "Key(\(keyCode))"
+        }
+    }
+}
+
+public struct DictationRecord: Codable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public let timestamp: Date
+    public let model: ASRModelID
+    public let rawText: String
+    public let finalText: String
+    public let asrMs: UInt64
+    public let llmMs: UInt64?
+    public let llmFallbackReason: String?
+
+    public init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        model: ASRModelID,
+        rawText: String,
+        finalText: String,
+        asrMs: UInt64,
+        llmMs: UInt64?,
+        llmFallbackReason: String?
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.model = model
+        self.rawText = rawText
+        self.finalText = finalText
+        self.asrMs = asrMs
+        self.llmMs = llmMs
+        self.llmFallbackReason = llmFallbackReason
+    }
+}
+
+@MainActor
+public final class AppState: ObservableObject {
+    public static let maxHistoryCount = 20
+    public static let defaultLLMBaseURL = "https://api.deepseek.com/v1"
+    public static let defaultLLMModel = "deepseek-chat"
+    public static let defaultSystemPrompt = """
+    You clean up voice dictation transcripts for a Data Engineer speaking Russian with English technical terms.
+    Fix punctuation and capitalization, remove filler words and self-corrections, keep technical terms accurate, and return only the cleaned text.
+    """
+
+    private enum DefaultsKey {
+        static let activeModel = "whisperflow.activeModel"
+        static let llmEnabled = "whisperflow.llmEnabled"
+        static let llmBaseURL = "whisperflow.llmBaseURL"
+        static let llmModel = "whisperflow.llmModel"
+        static let systemPrompt = "whisperflow.systemPrompt"
+        static let glossary = "whisperflow.glossary"
+        static let holdHotkey = "whisperflow.holdHotkey"
+        static let toggleHotkey = "whisperflow.toggleHotkey"
+        static let history = "whisperflow.history"
+    }
+
+    private let defaults: UserDefaults
+    private var isRestoring = false
+
+    @Published public var activeModel: ASRModelID {
+        didSet { persist(activeModel.rawValue, forKey: DefaultsKey.activeModel) }
+    }
+
+    @Published public var llmEnabled: Bool {
+        didSet { persist(llmEnabled, forKey: DefaultsKey.llmEnabled) }
+    }
+
+    @Published public var llmBaseURL: String {
+        didSet { persist(llmBaseURL, forKey: DefaultsKey.llmBaseURL) }
+    }
+
+    @Published public var llmModel: String {
+        didSet { persist(llmModel, forKey: DefaultsKey.llmModel) }
+    }
+
+    @Published public var systemPrompt: String {
+        didSet { persist(systemPrompt, forKey: DefaultsKey.systemPrompt) }
+    }
+
+    @Published public var glossary: [String] {
+        didSet { persist(glossary, forKey: DefaultsKey.glossary) }
+    }
+
+    @Published public var holdHotkey: KeyCombo {
+        didSet { persistCodable(holdHotkey, forKey: DefaultsKey.holdHotkey) }
+    }
+
+    @Published public var toggleHotkey: KeyCombo {
+        didSet { persistCodable(toggleHotkey, forKey: DefaultsKey.toggleHotkey) }
+    }
+
+    @Published public var history: [DictationRecord] {
+        didSet { persistCodable(history, forKey: DefaultsKey.history) }
+    }
+
+    @Published public var phase: RecordingPhase = .idle
+    @Published public var processingState: WorkerProcessingState?
+    @Published public var audioLevel: Float = 0
+    @Published public var audioBands: [Float] = Array(repeating: 0, count: 7)
+    @Published public var workerReady = false
+    @Published public var loadedModel: ASRModelID?
+    @Published public var isModelLoading = false
+    @Published public var downloadProgressByModel: [ASRModelID: Double] = [:]
+    @Published public var lastError: String?
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.isRestoring = true
+
+        if let rawModel = defaults.string(forKey: DefaultsKey.activeModel),
+           let decodedModel = ASRModelID(rawValue: rawModel)
+        {
+            self.activeModel = decodedModel
+        } else {
+            self.activeModel = .gigaamV4
+        }
+
+        self.llmEnabled = defaults.bool(forKey: DefaultsKey.llmEnabled)
+        self.llmBaseURL = defaults.string(forKey: DefaultsKey.llmBaseURL) ?? Self.defaultLLMBaseURL
+        self.llmModel = defaults.string(forKey: DefaultsKey.llmModel) ?? Self.defaultLLMModel
+        self.systemPrompt = defaults.string(forKey: DefaultsKey.systemPrompt) ?? Self.defaultSystemPrompt
+        self.glossary = defaults.stringArray(forKey: DefaultsKey.glossary) ?? []
+        self.holdHotkey = Self.decodeCodable(KeyCombo.self, from: defaults, key: DefaultsKey.holdHotkey) ?? .defaultHold
+        self.toggleHotkey = Self.decodeCodable(KeyCombo.self, from: defaults, key: DefaultsKey.toggleHotkey) ?? .defaultToggle
+
+        let restoredHistory = Self.decodeCodable([DictationRecord].self, from: defaults, key: DefaultsKey.history) ?? []
+        self.history = Array(restoredHistory.prefix(Self.maxHistoryCount))
+
+        self.isRestoring = false
+    }
+
+    public func appendHistory(_ record: DictationRecord) {
+        var updated = history
+        updated.insert(record, at: 0)
+        if updated.count > Self.maxHistoryCount {
+            updated.removeLast(updated.count - Self.maxHistoryCount)
+        }
+        history = updated
+    }
+
+    public func clearHistory() {
+        history = []
+    }
+
+    public func makeLLMConfig(apiKey: String?) -> WorkerLLMConfig {
+        WorkerLLMConfig(
+            enabled: llmEnabled,
+            baseURL: llmBaseURL,
+            model: llmModel,
+            apiKey: apiKey,
+            systemPrompt: systemPrompt,
+            glossary: glossary
+        )
+    }
+
+    public func handleWorkerEvent(_ event: WorkerEvent) {
+        switch event {
+        case .ready:
+            workerReady = true
+            lastError = nil
+
+        case .pong:
+            break
+
+        case .modelLoaded(let model, _):
+            loadedModel = model
+            isModelLoading = false
+            downloadProgressByModel.removeValue(forKey: model)
+            lastError = nil
+
+        case .downloadProgress(let model, let downloadedBytes, let totalBytes):
+            if let totalBytes, totalBytes > 0 {
+                let progress = min(max(Double(downloadedBytes) / Double(totalBytes), 0.0), 1.0)
+                downloadProgressByModel[model] = progress
+                if downloadedBytes >= totalBytes {
+                    downloadProgressByModel.removeValue(forKey: model)
+                }
+            } else {
+                downloadProgressByModel[model] = 0.0
+            }
+
+        case .audioLevel(let rms, let bands):
+            audioLevel = rms
+            if bands.count == 7 {
+                audioBands = bands
+            }
+
+        case .stateChanged(let state):
+            processingState = state
+            phase = .processing
+
+        case .result(let rawText, let finalText, let model, let asrMs, let llmMs, let llmFallbackReason):
+            let record = DictationRecord(
+                model: model,
+                rawText: rawText,
+                finalText: finalText,
+                asrMs: asrMs,
+                llmMs: llmMs,
+                llmFallbackReason: llmFallbackReason
+            )
+            appendHistory(record)
+            phase = .idle
+            processingState = nil
+            audioLevel = 0
+            audioBands = Array(repeating: 0, count: 7)
+
+        case .error(let message):
+            lastError = message
+            if isModelLoading {
+                loadedModel = nil
+            }
+            isModelLoading = false
+            downloadProgressByModel.removeAll()
+            if phase == .processing {
+                phase = .idle
+            }
+            processingState = nil
+            audioLevel = 0
+        }
+    }
+
+    public func handleUnexpectedWorkerExit(status: Int32) {
+        phase = .idle
+        processingState = nil
+        audioLevel = 0
+        workerReady = false
+        loadedModel = nil
+        isModelLoading = false
+        downloadProgressByModel.removeAll()
+        lastError = "Worker exited unexpectedly (code \(status)); restarting…"
+    }
+
+    public static func defaultModelsDirectory() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return appSupport
+            .appendingPathComponent("WhisperFlow", isDirectory: true)
+            .appendingPathComponent("models", isDirectory: true)
+    }
+
+    public static func isModelDownloaded(
+        _ model: ASRModelID,
+        in directory: URL = defaultModelsDirectory()
+    ) -> Bool {
+        let manifestURL = directory
+            .appendingPathComponent(model.rawValue, isDirectory: true)
+            .appendingPathComponent("manifest.json")
+        return FileManager.default.fileExists(atPath: manifestURL.path)
+    }
+
+    private func persist(_ value: Any?, forKey key: String) {
+        guard !isRestoring else { return }
+        defaults.set(value, forKey: key)
+    }
+
+    private func persistCodable<T: Encodable>(_ value: T, forKey key: String) {
+        guard !isRestoring else { return }
+        if let data = try? JSONEncoder().encode(value) {
+            defaults.set(data, forKey: key)
+        }
+    }
+
+    private static func decodeCodable<T: Decodable>(
+        _ type: T.Type,
+        from defaults: UserDefaults,
+        key: String
+    ) -> T? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+}

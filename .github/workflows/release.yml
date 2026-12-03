@@ -1,0 +1,136 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (without leading v, e.g. 0.2.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="${{ inputs.version }}"
+            TAG="v${VERSION#v}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache SwiftPM
+        uses: actions/cache@v4
+        with:
+          path: |
+            apps/macos/.build
+          key: ${{ runner.os }}-spm-${{ hashFiles('apps/macos/Package.swift', 'apps/macos/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      - name: Import macOS signing certificate
+        if: ${{ secrets.MACOS_SIGN_P12 != '' }}
+        env:
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          MACOS_SIGN_P12_PASSWORD: ${{ secrets.MACOS_SIGN_P12_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/whisperflow-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 16)"
+          CERT_PATH="$RUNNER_TEMP/signing.p12"
+
+          printf '%s' "$MACOS_SIGN_P12" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$MACOS_SIGN_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          rm -f "$CERT_PATH"
+
+          echo "SIGN_IDENTITY=${MACOS_SIGN_IDENTITY}" >> "$GITHUB_ENV"
+
+      - name: Build and package WhisperFlow.app
+        run: |
+          bash scripts/build_app.sh \
+            --version "${{ steps.meta.outputs.version }}" \
+            --build-number "${{ steps.meta.outputs.build_number }}" \
+            --zip
+
+      - name: Notarize and staple (optional)
+        if: ${{ secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          ZIP_PATH="dist/WhisperFlow-${{ steps.meta.outputs.version }}-arm64.zip"
+          xcrun notarytool submit "$ZIP_PATH" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" \
+            --wait
+          xcrun stapler staple dist/WhisperFlow.app
+          rm -f "$ZIP_PATH"
+          ditto -c -k --sequesterRsrc --keepParent dist/WhisperFlow.app "$ZIP_PATH"
+
+      - name: Sign release archive with Sparkle EdDSA & generate appcast
+        env:
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+        run: |
+          [[ -n "$SPARKLE_PRIVATE_ED_KEY" ]] || { echo "SPARKLE_PRIVATE_ED_KEY secret is required"; exit 1; }
+          SPARKLE_TOOLS_DIR="$RUNNER_TEMP/sparkle-tools"
+          mkdir -p "$SPARKLE_TOOLS_DIR"
+          curl -sSL "https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz" \
+            | tar -xJ -C "$SPARKLE_TOOLS_DIR"
+
+          ZIP_PATH="dist/WhisperFlow-${{ steps.meta.outputs.version }}-arm64.zip"
+          ED_SIGNATURE="$(printf '%s' "$SPARKLE_PRIVATE_ED_KEY" | "$SPARKLE_TOOLS_DIR/bin/sign_update" --ed-key-file - -p "$ZIP_PATH")"
+          [[ -n "$ED_SIGNATURE" ]] || { echo "Failed to compute Sparkle EdDSA signature"; exit 1; }
+
+          python3 scripts/generate_appcast.py \
+            --version "${{ steps.meta.outputs.version }}" \
+            --build-number "${{ steps.meta.outputs.build_number }}" \
+            --archive "$ZIP_PATH" \
+            --download-url "https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.tag }}/WhisperFlow-${{ steps.meta.outputs.version }}-arm64.zip" \
+            --ed-signature "$ED_SIGNATURE" \
+            --release-notes-url "https://github.com/${{ github.repository }}/releases/tag/${{ steps.meta.outputs.tag }}" \
+            --output dist/appcast.xml
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          ZIP_PATH="dist/WhisperFlow-${{ steps.meta.outputs.version }}-arm64.zip"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_PATH" dist/appcast.xml --clobber
+          else
+            gh release create "$TAG" "$ZIP_PATH" dist/appcast.xml \
+              --title "WhisperFlow ${TAG}" \
+              --generate-notes
+          fi

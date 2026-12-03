@@ -1,0 +1,30 @@
+target/
+.build/
+*.onnx
+*.onnx.data
+*.wav
+.DS_Store
+WhisperFlow.app/
+dist/
+models/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Secrets & certificates
+.env
+.env.*
+!.env.example
+*.p12
+*.pem
+*.key
+*.mobileprovision
+
+# Local editor & AI tooling
+.superpowers/
+docs/superpowers/
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+.claude/
+.cursor/
