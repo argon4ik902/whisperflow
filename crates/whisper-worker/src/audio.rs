@@ -13,12 +13,12 @@ pub const VOICE_BAND_COUNT: usize = 7;
 
 const LEVEL_EMIT_INTERVAL: Duration = Duration::from_millis(33);
 const SPECTRUM_FFT_SIZE: usize = 512;
-const BAND_ATTACK: f32 = 0.55;
-const BAND_RELEASE: f32 = 0.25;
-const METER_SILENCE_RMS: f32 = 0.004;
-const BAND_FLOOR_DB: f32 = -42.0;
-const BAND_RANGE_DB: f32 = 32.0;
-const BAND_DEADZONE: f32 = 0.05;
+const BAND_ATTACK: f32 = 0.42;
+const BAND_RELEASE: f32 = 0.18;
+const METER_SILENCE_RMS: f32 = 0.003;
+const BAND_FLOOR_DB: f32 = -54.0;
+const BAND_RANGE_DB: f32 = 26.0;
+const BAND_DEADZONE: f32 = 0.04;
 const VOICE_BAND_EDGES_HZ: [(f32, f32); VOICE_BAND_COUNT] = [
     (80.0, 180.0),
     (180.0, 350.0),

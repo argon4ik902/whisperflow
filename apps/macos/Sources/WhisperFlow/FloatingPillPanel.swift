@@ -15,15 +15,28 @@ final class WaveformBuffer {
     static let barCount = 7
     var targetBands: [Double] = Array(repeating: 0, count: barCount)
     var displayedBands: [Double] = Array(repeating: 0, count: barCount)
+    var displayedLoudness: Double = 0
+    var targetLoudness: Double = 0
     var lastTimestamp: TimeInterval?
 
-    func setTargets(level: Float, bands: [Float]) {
-        let fallback = Double(min(max(level * 3.0, 0.0), 1.0))
+    func setTargets(level: Float, bands: [Float], sensitivity: Double) {
+        let sens = min(max(sensitivity, 0.5), 2.5)
+        let rawRMS = max(0.0, Double(level))
+        // Emphasize voice loudness smoothly so conversational speech drives 60-95% height.
+        let loudness = rawRMS < 0.0025 ? 0.0 : min(1.0, pow(rawRMS * 15.0 * sens, 0.72))
+        targetLoudness = loudness
+
         for i in 0..<Self.barCount {
+            let bandVal: Double
             if i < bands.count {
-                targetBands[i] = Double(min(max(bands[i], 0.0), 1.0))
+                bandVal = min(1.0, max(0.0, Double(bands[i]) * sens))
             } else {
-                targetBands[i] = fallback
+                bandVal = loudness
+            }
+            if loudness <= 0.001 && bandVal <= 0.001 {
+                targetBands[i] = 0.0
+            } else {
+                targetBands[i] = min(1.0, loudness * 0.62 + bandVal * 0.38)
             }
         }
     }
@@ -31,6 +44,8 @@ final class WaveformBuffer {
     func reset() {
         targetBands = Array(repeating: 0, count: Self.barCount)
         displayedBands = Array(repeating: 0, count: Self.barCount)
+        targetLoudness = 0
+        displayedLoudness = 0
         lastTimestamp = nil
     }
 
@@ -43,8 +58,15 @@ final class WaveformBuffer {
         }
         lastTimestamp = now
 
-        let attackTau = 0.045
-        let releaseTau = 0.15
+        // Calm, liquid smoothing: responsive to loudness without frantic jitter.
+        let attackTau = 0.085
+        let releaseTau = 0.24
+
+        let loudTau = targetLoudness > displayedLoudness ? attackTau : releaseTau
+        let loudAlpha = 1.0 - exp(-dt / loudTau)
+        let nextLoud = displayedLoudness + loudAlpha * (targetLoudness - displayedLoudness)
+        displayedLoudness = nextLoud < 0.003 ? 0.0 : nextLoud
+
         for i in 0..<Self.barCount {
             let target = targetBands[i]
             let current = displayedBands[i]
@@ -59,6 +81,7 @@ final class WaveformBuffer {
 @MainActor
 final class FloatingPillModel: ObservableObject {
     @Published var content: FloatingPillContent = .hidden
+    @Published var settings: EqualizerSettings = .default
     let waveform = WaveformBuffer()
 }
 
@@ -102,6 +125,15 @@ public final class FloatingPillController {
         panel?.isVisible ?? false
     }
 
+    public func applySettings(_ settings: EqualizerSettings) {
+        if model.settings != settings {
+            model.settings = settings
+            if isVisible {
+                showAndPosition()
+            }
+        }
+    }
+
     private func ensurePanel() -> (NonActivatingPillPanel, NSHostingView<FloatingPillView>) {
         if let panel, let hostingView {
             return (panel, hostingView)
@@ -111,7 +143,7 @@ public final class FloatingPillController {
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.autoresizingMask = [.width, .height]
 
-        let initialRect = NSRect(x: 0, y: 0, width: 220, height: 42)
+        let initialRect = NSRect(x: 0, y: 0, width: 110, height: 38)
         let panel = NonActivatingPillPanel(contentRect: initialRect)
         panel.contentView = hostingView
 
@@ -138,10 +170,12 @@ public final class FloatingPillController {
         )
 
         if case .listening(let lvl, let bands) = nextContent {
-            model.waveform.setTargets(level: lvl, bands: bands)
+            model.waveform.setTargets(
+                level: lvl,
+                bands: bands,
+                sensitivity: model.settings.sensitivity
+            )
             if case .listening = model.content {
-                // Already showing the listening pill — Canvas reads model.waveform at display VSync
-                // without triggering SwiftUI layout passes on every audio packet.
                 if !(panel?.isVisible ?? false) {
                     showAndPosition()
                 }
@@ -201,9 +235,11 @@ public final class FloatingPillController {
 
     private func showAndPosition() {
         let (panel, hostingView) = ensurePanel()
+        hostingView.layoutSubtreeIfNeeded()
         let fittingSize = hostingView.fittingSize
-        let width = max(fittingSize.width, 160)
-        let height = max(fittingSize.height, 40)
+        let scale = CGFloat(model.settings.scale)
+        let width = max(fittingSize.width, 76 * scale)
+        let height = max(fittingSize.height, 34 * scale)
 
         let screen = Self.screenContainingMouse() ?? NSScreen.main ?? NSScreen.screens.first
         if let screen {
@@ -241,52 +277,21 @@ struct FloatingPillView: View {
             case .hidden:
                 EmptyView()
 
-            case .loadingModel:
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .colorScheme(.dark)
-                    Text("Загрузка…")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white)
-                }
-                .modifier(PillContainerModifier())
-
             case .listening:
-                HStack(spacing: 10) {
-                    Circle()
-                        .fill(Color.red)
-                        .frame(width: 8, height: 8)
+                EqualizerCanvasView(
+                    waveform: model.waveform,
+                    settings: model.settings,
+                    isProcessing: false
+                )
+                .modifier(PillContainerModifier(settings: model.settings))
 
-                    Text("Слушаю")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-
-                    AudioLevelMeterView(waveform: model.waveform)
-                }
-                .modifier(PillContainerModifier())
-
-            case .transcribing:
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .colorScheme(.dark)
-                    Text("Распознаю…")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white)
-                }
-                .modifier(PillContainerModifier())
-
-            case .polishing:
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .colorScheme(.dark)
-                    Text("Обрабатываю…")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white)
-                }
-                .modifier(PillContainerModifier())
+            case .loadingModel, .transcribing, .polishing:
+                EqualizerCanvasView(
+                    waveform: model.waveform,
+                    settings: model.settings,
+                    isProcessing: true
+                )
+                .modifier(PillContainerModifier(settings: model.settings))
 
             case .error(let message):
                 HStack(spacing: 8) {
@@ -297,23 +302,69 @@ struct FloatingPillView: View {
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.white)
                         .lineLimit(2)
-                        .frame(maxWidth: 340, alignment: .leading)
+                        .frame(maxWidth: 320, alignment: .leading)
                 }
-                .modifier(PillContainerModifier())
+                .modifier(PillContainerModifier(settings: model.settings))
             }
         }
         .fixedSize()
     }
 }
 
+public struct EqualizerPreviewPill: View {
+    let settings: EqualizerSettings
+    let isSimulatingVoice: Bool
+
+    public init(settings: EqualizerSettings, isSimulatingVoice: Bool) {
+        self.settings = settings
+        self.isSimulatingVoice = isSimulatingVoice
+    }
+
+    public var body: some View {
+        TimelineView(.animation) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            let simulated = Self.makeSimulatedLevels(at: t, active: isSimulatingVoice, sensitivity: settings.sensitivity)
+            EqualizerRenderSurface(
+                levels: simulated.bands,
+                loudness: simulated.loudness,
+                phase: t,
+                settings: settings,
+                isProcessing: false
+            )
+            .modifier(PillContainerModifier(settings: settings))
+        }
+    }
+
+    private static func makeSimulatedLevels(
+        at t: TimeInterval,
+        active: Bool,
+        sensitivity: Double
+    ) -> (bands: [Double], loudness: Double) {
+        guard active else {
+            return (Array(repeating: 0.0, count: 7), 0.0)
+        }
+        let envelope = 0.55 + 0.40 * sin(t * 2.6) * cos(t * 1.1)
+        let sens = min(max(sensitivity, 0.5), 2.5)
+        let loudness = min(1.0, max(0.08, envelope * (sens / 1.3)))
+        let bands = (0..<7).map { i -> Double in
+            let wave = 0.5 + 0.5 * sin(t * 3.8 + Double(i) * 0.85)
+            return min(1.0, max(0.05, loudness * (0.55 + 0.45 * wave)))
+        }
+        return (bands, loudness)
+    }
+}
+
 private struct PillContainerModifier: ViewModifier {
+    let settings: EqualizerSettings
+
     func body(content: Content) -> some View {
+        let s = CGFloat(settings.scale)
         content
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 18 * s)
+            .padding(.vertical, 10 * s)
             .background(
                 Capsule(style: .continuous)
-                    .fill(Color.black.opacity(0.84))
+                    .fill(settings.backgroundColor)
             )
             .overlay(
                 Capsule(style: .continuous)
@@ -322,48 +373,153 @@ private struct PillContainerModifier: ViewModifier {
     }
 }
 
-private struct AudioLevelMeterView: View {
+private struct EqualizerCanvasView: View {
     let waveform: WaveformBuffer
-
-    // Symmetrical voice contour: outer bars track bass & sibilants, inner bars track vowel formants.
-    private static let bandOrder: [Int] = [0, 2, 4, 3, 5, 1, 6]
-    private static let contourScale: [Double] = [0.62, 0.82, 0.95, 1.0, 0.95, 0.82, 0.62]
-    private static let barWidth: CGFloat = 3.0
-    private static let barSpacing: CGFloat = 3.0
-    private static let minBarHeight: CGFloat = 3.5
-    private static let maxBarHeight: CGFloat = 20.0
+    let settings: EqualizerSettings
+    let isProcessing: Bool
 
     var body: some View {
-        let totalWidth =
-            CGFloat(Self.bandOrder.count) * Self.barWidth
-            + CGFloat(Self.bandOrder.count - 1) * Self.barSpacing
-
         TimelineView(.animation) { timeline in
-            Canvas { context, size in
-                let now = timeline.date.timeIntervalSinceReferenceDate
-                waveform.step(at: now)
+            let now = timeline.date.timeIntervalSinceReferenceDate
+            let _ = waveform.step(at: now)
+            EqualizerRenderSurface(
+                levels: waveform.displayedBands,
+                loudness: waveform.displayedLoudness,
+                phase: now,
+                settings: settings,
+                isProcessing: isProcessing
+            )
+        }
+    }
+}
 
-                let midY = size.height / 2.0
-                for (index, bandIndex) in Self.bandOrder.enumerated() {
-                    let energy = waveform.displayedBands[bandIndex]
-                    let height = CGFloat(
-                        Double(Self.minBarHeight)
-                            + Double(Self.maxBarHeight - Self.minBarHeight)
-                                * energy
-                                * Self.contourScale[index]
-                    )
-                    let x = CGFloat(index) * (Self.barWidth + Self.barSpacing)
-                    let rect = CGRect(
-                        x: x,
-                        y: midY - height / 2.0,
-                        width: Self.barWidth,
-                        height: height
-                    )
-                    let path = Path(roundedRect: rect, cornerRadius: Self.barWidth / 2.0)
-                    context.fill(path, with: .color(Color.white.opacity(0.55 + 0.45 * energy)))
-                }
+private struct EqualizerRenderSurface: View {
+    let levels: [Double]
+    let loudness: Double
+    let phase: TimeInterval
+    let settings: EqualizerSettings
+    let isProcessing: Bool
+
+    private static let bandOrder: [Int] = [0, 2, 4, 3, 5, 1, 6]
+    private static let contourScale: [Double] = [0.60, 0.82, 0.96, 1.0, 0.96, 0.82, 0.60]
+
+    var body: some View {
+        let s = CGFloat(settings.scale)
+        let canvasWidth: CGFloat = (settings.style == .wave ? 68.0 : 54.0) * s
+        let canvasHeight: CGFloat = 24.0 * s
+
+        Canvas { context, size in
+            if isProcessing {
+                drawProcessingPulse(in: &context, size: size, scale: s)
+                return
             }
-            .frame(width: totalWidth, height: Self.maxBarHeight)
+
+            switch settings.style {
+            case .bars:
+                drawBars(in: &context, size: size, scale: s)
+            case .wave:
+                drawWave(in: &context, size: size, scale: s)
+            case .dots:
+                drawDots(in: &context, size: size, scale: s)
+            }
+        }
+        .frame(width: canvasWidth, height: canvasHeight)
+    }
+
+    private func drawBars(in context: inout GraphicsContext, size: CGSize, scale s: CGFloat) {
+        let barWidth: CGFloat = 3.6 * s
+        let barSpacing: CGFloat = 4.2 * s
+        let minBarHeight: CGFloat = 3.8 * s
+        let maxBarHeight: CGFloat = size.height
+        let count = Self.bandOrder.count
+        let totalWidth = CGFloat(count) * barWidth + CGFloat(count - 1) * barSpacing
+        let startX = (size.width - totalWidth) / 2.0
+        let midY = size.height / 2.0
+
+        for (index, bandIndex) in Self.bandOrder.enumerated() {
+            let energy = bandIndex < levels.count ? levels[bandIndex] : 0.0
+            let height = CGFloat(
+                Double(minBarHeight)
+                    + Double(maxBarHeight - minBarHeight) * energy * Self.contourScale[index]
+            )
+            let x = startX + CGFloat(index) * (barWidth + barSpacing)
+            let rect = CGRect(x: x, y: midY - height / 2.0, width: barWidth, height: height)
+            let path = Path(roundedRect: rect, cornerRadius: barWidth / 2.0)
+            context.fill(path, with: .color(settings.barColor.opacity(0.48 + 0.52 * energy)))
+        }
+    }
+
+    private func drawWave(in context: inout GraphicsContext, size: CGSize, scale s: CGFloat) {
+        let midY = size.height / 2.0
+        let maxAmp = (size.height / 2.0) - 2.0 * s
+        let amp = max(1.0 * s, maxAmp * CGFloat(loudness))
+        let steps = 40
+
+        var path = Path()
+        for step in 0...steps {
+            let t = Double(step) / Double(steps)
+            let x = CGFloat(t) * size.width
+            let window = sin(.pi * t)
+            let wave1 = sin(t * .pi * 3.0 - phase * 6.5)
+            let wave2 = 0.45 * sin(t * .pi * 5.0 + phase * 4.2)
+            let y = midY + CGFloat((wave1 + wave2) * 0.68 * window) * amp
+            if step == 0 {
+                path.move(to: CGPoint(x: x, y: y))
+            } else {
+                path.addLine(to: CGPoint(x: x, y: y))
+            }
+        }
+
+        context.stroke(
+            path,
+            with: .color(settings.barColor.opacity(0.28)),
+            style: StrokeStyle(lineWidth: 4.5 * s, lineCap: .round, lineJoin: .round)
+        )
+        context.stroke(
+            path,
+            with: .color(settings.barColor.opacity(0.60 + 0.40 * loudness)),
+            style: StrokeStyle(lineWidth: 2.2 * s, lineCap: .round, lineJoin: .round)
+        )
+    }
+
+    private func drawDots(in context: inout GraphicsContext, size: CGSize, scale s: CGFloat) {
+        let dotBase: CGFloat = 4.2 * s
+        let spacing: CGFloat = 4.0 * s
+        let count = Self.bandOrder.count
+        let totalWidth = CGFloat(count) * dotBase + CGFloat(count - 1) * spacing
+        let startX = (size.width - totalWidth) / 2.0
+        let midY = size.height / 2.0
+        let maxOffset = (size.height - dotBase) / 2.0
+
+        for (index, bandIndex) in Self.bandOrder.enumerated() {
+            let energy = bandIndex < levels.count ? levels[bandIndex] : 0.0
+            let radius = dotBase * (0.82 + 0.36 * CGFloat(energy))
+            let lift = CGFloat(sin(phase * 5.0 + Double(index) * 0.7)) * maxOffset * CGFloat(energy) * CGFloat(Self.contourScale[index])
+            let centerX = startX + CGFloat(index) * (dotBase + spacing) + dotBase / 2.0
+            let rect = CGRect(
+                x: centerX - radius / 2.0,
+                y: midY + lift - radius / 2.0,
+                width: radius,
+                height: radius
+            )
+            context.fill(Path(ellipseIn: rect), with: .color(settings.barColor.opacity(0.45 + 0.55 * energy)))
+        }
+    }
+
+    private func drawProcessingPulse(in context: inout GraphicsContext, size: CGSize, scale s: CGFloat) {
+        let dotSize: CGFloat = 4.6 * s
+        let spacing: CGFloat = 6.0 * s
+        let count = 3
+        let totalWidth = CGFloat(count) * dotSize + CGFloat(count - 1) * spacing
+        let startX = (size.width - totalWidth) / 2.0
+        let midY = size.height / 2.0
+
+        for i in 0..<count {
+            let wave = 0.5 + 0.5 * sin(phase * 4.5 - Double(i) * 0.9)
+            let radius = dotSize * (0.75 + 0.35 * CGFloat(wave))
+            let cx = startX + CGFloat(i) * (dotSize + spacing) + dotSize / 2.0
+            let rect = CGRect(x: cx - radius / 2.0, y: midY - radius / 2.0, width: radius, height: radius)
+            context.fill(Path(ellipseIn: rect), with: .color(settings.barColor.opacity(0.35 + 0.65 * wave)))
         }
     }
 }

@@ -147,6 +147,7 @@ public final class AppState: ObservableObject {
         static let holdHotkey = "whisperflow.holdHotkey"
         static let toggleHotkey = "whisperflow.toggleHotkey"
         static let pasteLastHotkey = "whisperflow.pasteLastHotkey"
+        static let equalizerSettings = "whisperflow.equalizerSettings"
         static let history = "whisperflow.history"
     }
 
@@ -189,6 +190,10 @@ public final class AppState: ObservableObject {
         didSet { persistCodable(pasteLastHotkey, forKey: DefaultsKey.pasteLastHotkey) }
     }
 
+    @Published public var equalizerSettings: EqualizerSettings {
+        didSet { persistCodable(equalizerSettings, forKey: DefaultsKey.equalizerSettings) }
+    }
+
     @Published public var history: [DictationRecord] {
         didSet { persistCodable(history, forKey: DefaultsKey.history) }
     }
@@ -217,6 +222,7 @@ public final class AppState: ObservableObject {
         self.holdHotkey = Self.decodeCodable(KeyCombo.self, from: defaults, key: DefaultsKey.holdHotkey) ?? .defaultHold
         self.toggleHotkey = Self.decodeCodable(KeyCombo.self, from: defaults, key: DefaultsKey.toggleHotkey) ?? .defaultToggle
         self.pasteLastHotkey = Self.decodeCodable(KeyCombo.self, from: defaults, key: DefaultsKey.pasteLastHotkey) ?? .defaultPasteLast
+        self.equalizerSettings = Self.decodeCodable(EqualizerSettings.self, from: defaults, key: DefaultsKey.equalizerSettings) ?? .default
 
         let restoredHistory = Self.decodeCodable([DictationRecord].self, from: defaults, key: DefaultsKey.history) ?? []
         self.history = Array(restoredHistory.prefix(Self.maxHistoryCount))

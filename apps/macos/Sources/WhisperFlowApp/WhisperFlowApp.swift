@@ -38,7 +38,7 @@ final class AppCoordinator: ObservableObject {
     @Published var transientError: String?
     @Published private(set) var hotkeyTapActive = false
     @Published var selectedSection: SidebarSection = .home
-    @Published var selectedSettingsTab: SettingsTab = .hotkeys
+    @Published var selectedSettingsTab: SettingsTab = .indicator
 
     private var cancellables: Set<AnyCancellable> = []
     private var errorDismissTask: Task<Void, Never>?
@@ -55,6 +55,7 @@ final class AppCoordinator: ObservableObject {
             pasteLast: appState.pasteLastHotkey
         )
         self.pillController = FloatingPillController()
+        self.pillController.applySettings(appState.equalizerSettings)
 
         wireCallbacks()
         observeSettings()
@@ -273,6 +274,13 @@ final class AppCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
+        appState.$equalizerSettings
+            .dropFirst()
+            .sink { [weak self] newSettings in
+                self?.pillController.applySettings(newSettings)
+            }
+            .store(in: &cancellables)
+
         appState.objectWillChange
             .sink { [weak self] _ in
                 self?.objectWillChange.send()
@@ -361,6 +369,7 @@ final class AppCoordinator: ObservableObject {
                 return
             }
             clearTransientError()
+            SoundFeedbackPlayer.shared.play(appState.equalizerSettings.startSound)
             appState.phase = hotkeyMonitor.currentPhase
             appState.processingState = nil
             appState.audioLevel = 0

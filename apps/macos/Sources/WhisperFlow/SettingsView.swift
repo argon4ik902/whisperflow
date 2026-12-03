@@ -14,6 +14,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var microphoneStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     @Published var accessibilityGranted: Bool = AXIsProcessTrusted()
     @Published var activeRecorderSlot: HotkeySlot?
+    @Published var previewVoiceActive: Bool = true
 
     private var hotkeyMonitorToken: Any?
     private var pendingModifierMask: UInt64 = 0
@@ -161,6 +162,8 @@ public struct SettingsView: View {
 
             Group {
                 switch selectedTab {
+                case .indicator:
+                    indicatorTab
                 case .hotkeys:
                     hotkeysTab
                 case .permissions:
@@ -185,6 +188,191 @@ public struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             viewModel.refreshPermissions(onRefreshed: onPermissionsRefreshed)
         }
+    }
+
+    // MARK: - 0. Indicator & Sound
+
+    private static let barColorPresets: [(String, String)] = [
+        ("Белый", "#FFFFFF"),
+        ("Голубой", "#38BDF8"),
+        ("Мята", "#4ADE80"),
+        ("Розовый", "#F472B6"),
+        ("Янтарь", "#FBBF24"),
+    ]
+
+    private static let bgColorPresets: [(String, String)] = [
+        ("Чёрный", "#000000"),
+        ("Графит", "#1C1C1E"),
+        ("Ночь", "#0F172A"),
+        ("Индиго", "#1E1B4B"),
+    ]
+
+    private var indicatorTab: some View {
+        Form {
+            Section {
+                VStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.secondary.opacity(0.14),
+                                        Color.secondary.opacity(0.06),
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(height: 92)
+
+                        EqualizerPreviewPill(
+                            settings: appState.equalizerSettings,
+                            isSimulatingVoice: viewModel.previewVoiceActive
+                        )
+                    }
+
+                    HStack {
+                        Toggle("Демо-анимация голоса", isOn: $viewModel.previewVoiceActive)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                        Spacer()
+                        Button("Сбросить") {
+                            appState.equalizerSettings = .default
+                        }
+                        .controlSize(.small)
+                        .disabled(appState.equalizerSettings == .default)
+                    }
+                }
+                .padding(.vertical, 4)
+            } header: {
+                Text("Предпросмотр")
+            }
+
+            Section("Эквалайзер") {
+                Picker("Стиль", selection: $appState.equalizerSettings.style) {
+                    ForEach(EqualizerStyle.allCases) { style in
+                        Label(style.displayName, systemImage: style.systemImage).tag(style)
+                    }
+                }
+
+                HStack {
+                    Text("Размер")
+                    Slider(value: $appState.equalizerSettings.scale, in: 0.75...1.6, step: 0.05)
+                    Text("\(Int((appState.equalizerSettings.scale * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 42, alignment: .trailing)
+                }
+
+                HStack {
+                    Text("Чувствительность к голосу")
+                    Slider(value: $appState.equalizerSettings.sensitivity, in: 0.5...2.5, step: 0.1)
+                    Text(String(format: "%.1f×", appState.equalizerSettings.sensitivity))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 42, alignment: .trailing)
+                }
+            }
+
+            Section("Цвета и фон") {
+                HStack(spacing: 8) {
+                    Text("Цвет волн")
+                    Spacer()
+                    ForEach(Self.barColorPresets, id: \.1) { name, hex in
+                        colorSwatch(hex: hex, isSelected: appState.equalizerSettings.barColorHex.caseInsensitiveCompare(hex) == .orderedSame, help: name) {
+                            appState.equalizerSettings.barColorHex = hex
+                        }
+                    }
+                    ColorPicker(
+                        "",
+                        selection: Binding(
+                            get: { appState.equalizerSettings.barColor },
+                            set: { newColor in
+                                if let hex = newColor.toHexString() {
+                                    appState.equalizerSettings.barColorHex = hex
+                                }
+                            }
+                        ),
+                        supportsOpacity: false
+                    )
+                    .labelsHidden()
+                }
+
+                HStack(spacing: 8) {
+                    Text("Цвет фона")
+                    Spacer()
+                    ForEach(Self.bgColorPresets, id: \.1) { name, hex in
+                        colorSwatch(hex: hex, isSelected: appState.equalizerSettings.backgroundColorHex.caseInsensitiveCompare(hex) == .orderedSame, help: name) {
+                            appState.equalizerSettings.backgroundColorHex = hex
+                        }
+                    }
+                    ColorPicker(
+                        "",
+                        selection: Binding(
+                            get: { Color(hex: appState.equalizerSettings.backgroundColorHex) ?? .black },
+                            set: { newColor in
+                                if let hex = newColor.toHexString() {
+                                    appState.equalizerSettings.backgroundColorHex = hex
+                                }
+                            }
+                        ),
+                        supportsOpacity: false
+                    )
+                    .labelsHidden()
+                }
+
+                HStack {
+                    Text("Плотность фона")
+                    Slider(value: $appState.equalizerSettings.backgroundOpacity, in: 0.4...1.0, step: 0.05)
+                    Text("\(Int((appState.equalizerSettings.backgroundOpacity * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 42, alignment: .trailing)
+                }
+            }
+
+            Section("Звук старта диктовки") {
+                HStack {
+                    Picker("Звук", selection: Binding(
+                        get: { appState.equalizerSettings.startSound },
+                        set: { newSound in
+                            appState.equalizerSettings.startSound = newSound
+                            SoundFeedbackPlayer.shared.play(newSound)
+                        }
+                    )) {
+                        ForEach(DictationSound.allCases) { sound in
+                            Text(sound.displayName).tag(sound)
+                        }
+                    }
+
+                    Button("Прослушать") {
+                        SoundFeedbackPlayer.shared.play(appState.equalizerSettings.startSound)
+                    }
+                    .controlSize(.small)
+                    .disabled(appState.equalizerSettings.startSound == .none)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func colorSwatch(hex: String, isSelected: Bool, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Circle()
+                .fill(Color(hex: hex) ?? .white)
+                .frame(width: 18, height: 18)
+                .overlay(
+                    Circle()
+                        .stroke(Color.primary.opacity(0.25), lineWidth: 1)
+                )
+                .overlay(
+                    Circle()
+                        .stroke(Color.accentColor, lineWidth: isSelected ? 2 : 0)
+                        .padding(-2)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 
     // MARK: - 1. Hotkeys

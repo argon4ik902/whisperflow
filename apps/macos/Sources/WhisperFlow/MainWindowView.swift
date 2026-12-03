@@ -31,6 +31,7 @@ public enum SidebarSection: String, CaseIterable, Identifiable, Hashable, Sendab
 }
 
 public enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case indicator
     case hotkeys
     case permissions
     case ai
@@ -40,6 +41,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable 
 
     public var title: String {
         switch self {
+        case .indicator: return "Индикатор"
         case .hotkeys: return "Горячие клавиши"
         case .permissions: return "Разрешения"
         case .ai: return "ИИ-обработка"
