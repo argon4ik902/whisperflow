@@ -347,6 +347,11 @@ if [[ -n "${SIGN_IDENTITY:-}" ]]; then
     SELECTED_IDENTITY="$SIGN_IDENTITY"
     log "Signing with SIGN_IDENTITY='$SELECTED_IDENTITY'..."
     sign_bundle "$SELECTED_IDENTITY"
+elif [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
+    USED_ADHOC=1
+    SELECTED_IDENTITY="-"
+    log "CI environment without SIGN_IDENTITY; signing with ad-hoc identity (-)."
+    sign_bundle "-"
 else
     if ! has_valid_identity "$DEFAULT_CERT_NAME"; then
         if ! has_any_identity "$DEFAULT_CERT_NAME"; then
