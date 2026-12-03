@@ -52,10 +52,33 @@ fn fail_open(raw_text: &str, reason: impl Into<String>) -> LlmOutcome {
 }
 
 const SILENCE_HALLUCINATION_FILLERS: &[&str] = &[
-    "угу", "ага", "мм", "ммм", "эм", "ээ", "эээ", "хм", "гм", "uh", "um", "hmm", "mhm",
+    "угу", "ага", "мм", "ммм", "эм", "ээ", "эээ", "хм", "гм", "кхм", "кх", "пфф",
+    "uh", "um", "hmm", "mhm", "ahem", "khm",
 ];
 
-pub fn is_meaningful_transcript(raw_text: &str) -> bool {
+fn has_vowel_or_digit(word: &str) -> bool {
+    const VOWELS: &str = "аеёиоуыэюяaeiouy";
+    word.chars().any(|c| c.is_ascii_digit() || VOWELS.contains(c))
+}
+
+fn has_triple_repeat(word: &str) -> bool {
+    let mut prev: Option<char> = None;
+    let mut run = 0usize;
+    for c in word.chars() {
+        if Some(c) == prev {
+            run += 1;
+            if run >= 3 {
+                return true;
+            }
+        } else {
+            prev = Some(c);
+            run = 1;
+        }
+    }
+    false
+}
+
+pub fn is_meaningful_transcript(raw_text: &str, glossary: &[String]) -> bool {
     let cleaned: String = raw_text
         .chars()
         .filter(|c| c.is_alphanumeric() || c.is_whitespace())
@@ -70,15 +93,32 @@ pub fn is_meaningful_transcript(raw_text: &str) -> bool {
         return false;
     }
 
-    if SILENCE_HALLUCINATION_FILLERS.contains(&cleaned.as_str()) {
-        return false;
+    if glossary
+        .iter()
+        .any(|term| term.trim().to_lowercase() == cleaned)
+    {
+        return true;
+    }
+
+    let words: Vec<&str> = cleaned.split_whitespace().collect();
+    if words.len() == 1 {
+        let word = words[0];
+        if SILENCE_HALLUCINATION_FILLERS.contains(&word) {
+            return false;
+        }
+        if has_triple_repeat(word) {
+            return false;
+        }
+        if !has_vowel_or_digit(word) {
+            return false;
+        }
     }
 
     true
 }
 
 fn build_system_prompt(system_prompt: &str, glossary: &[String]) -> String {
-    let guard = "Return ONLY the cleaned transcript text. Never reply conversationally, never ask for input, and never explain. If the input has no meaningful speech, return an empty string.";
+    let guard = "Return ONLY the cleaned transcript text. Never reply conversationally, never ask for input, and never invent words from coughs or gibberish. If the input has no meaningful speech (only noise, coughs, or gibberish), return exactly <EMPTY>.";
     let terms: Vec<&str> = glossary
         .iter()
         .map(String::as_str)
@@ -156,6 +196,10 @@ async fn send_chat_completion(
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty())
         .ok_or_else(|| "empty_response".to_string())?;
+
+    if content.eq_ignore_ascii_case("<EMPTY>") {
+        return Ok(String::new());
+    }
 
     Ok(content)
 }
@@ -464,5 +508,19 @@ mod tests {
         assert_eq!(outcome.llm_ms, None);
         assert!(outcome.fallback_reason.is_some());
         server.abort();
+    }
+
+    #[test]
+    fn test_is_meaningful_transcript_filters_cough_and_noise() {
+        let glossary = vec!["SQL".to_string(), "ClickHouse".to_string()];
+        assert!(!is_meaningful_transcript("", &glossary));
+        assert!(!is_meaningful_transcript("   ...", &glossary));
+        assert!(!is_meaningful_transcript("Угу.", &glossary));
+        assert!(!is_meaningful_transcript("kmhhhh", &glossary));
+        assert!(!is_meaningful_transcript("кхм", &glossary));
+        assert!(!is_meaningful_transcript("кххх", &glossary));
+        assert!(is_meaningful_transcript("да", &glossary));
+        assert!(is_meaningful_transcript("SQL", &glossary));
+        assert!(is_meaningful_transcript("привет мир", &glossary));
     }
 }

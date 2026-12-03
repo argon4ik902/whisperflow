@@ -274,7 +274,7 @@ async fn main() {
                 };
                 let asr_ms = asr_started.elapsed().as_millis() as u64;
 
-                let raw_text = if is_meaningful_transcript(&raw_text) {
+                let raw_text = if is_meaningful_transcript(&raw_text, &llm.glossary) {
                     raw_text
                 } else {
                     String::new()
