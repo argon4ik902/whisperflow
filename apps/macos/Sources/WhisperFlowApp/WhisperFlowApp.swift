@@ -373,6 +373,7 @@ final class AppCoordinator: ObservableObject {
                 syncPill()
                 return
             }
+            workerBridge.send(.startRecording)
             clearTransientError()
             let eq = appState.equalizerSettings
             SoundFeedbackPlayer.shared.play(eq.startSound)
@@ -386,7 +387,6 @@ final class AppCoordinator: ObservableObject {
             appState.processingState = nil
             appState.audioLevel = 0
             appState.audioBands = Array(repeating: 0, count: 7)
-            workerBridge.send(.startRecording)
 
         case .stopRecording:
             audioDucker.endDucking()

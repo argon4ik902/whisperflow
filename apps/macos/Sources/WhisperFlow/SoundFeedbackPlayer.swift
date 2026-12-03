@@ -1,10 +1,10 @@
 import AVFoundation
 import Foundation
 
-@MainActor
-public final class SoundFeedbackPlayer {
+public final class SoundFeedbackPlayer: @unchecked Sendable {
     public static let shared = SoundFeedbackPlayer()
 
+    private let playQueue = DispatchQueue(label: "com.whisperflow.sound-feedback", qos: .userInteractive)
     private var cachedWAVs: [DictationSound: Data] = [:]
     private var activePlayer: AVAudioPlayer?
 
@@ -12,24 +12,27 @@ public final class SoundFeedbackPlayer {
 
     public func play(_ sound: DictationSound) {
         guard sound != .none else { return }
-        let wavData: Data
-        if let cached = cachedWAVs[sound] {
-            wavData = cached
-        } else if let generated = Self.synthesizeWAV(for: sound) {
-            cachedWAVs[sound] = generated
-            wavData = generated
-        } else {
-            return
-        }
+        playQueue.async { [weak self] in
+            guard let self else { return }
+            let wavData: Data
+            if let cached = self.cachedWAVs[sound] {
+                wavData = cached
+            } else if let generated = Self.synthesizeWAV(for: sound) {
+                self.cachedWAVs[sound] = generated
+                wavData = generated
+            } else {
+                return
+            }
 
-        do {
-            let player = try AVAudioPlayer(data: wavData)
-            player.volume = 0.65
-            player.prepareToPlay()
-            player.play()
-            activePlayer = player
-        } catch {
-            activePlayer = nil
+            do {
+                let player = try AVAudioPlayer(data: wavData)
+                player.volume = 0.65
+                player.prepareToPlay()
+                player.play()
+                self.activePlayer = player
+            } catch {
+                self.activePlayer = nil
+            }
         }
     }
 
