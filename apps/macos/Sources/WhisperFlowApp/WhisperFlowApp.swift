@@ -45,6 +45,7 @@ final class AppCoordinator: ObservableObject {
     private var errorDismissTask: Task<Void, Never>?
     private var accessibilityRecoveryTimer: Timer?
     private var hotkeyCaptureActive = false
+    private var pendingDuckingForCurrentRecording = false
 
     init(appState: AppState = AppState()) {
         self.appState = appState
@@ -168,6 +169,7 @@ final class AppCoordinator: ObservableObject {
             if hotkeyMonitor.currentPhase != .idle || appState.phase.isRecording {
                 hotkeyMonitor.resetToIdle()
                 if appState.phase.isRecording {
+                    pendingDuckingForCurrentRecording = false
                     audioDucker.endDucking()
                     workerBridge.send(.cancelRecording)
                 }
@@ -341,6 +343,7 @@ final class AppCoordinator: ObservableObject {
             }
 
         case .error(let message):
+            pendingDuckingForCurrentRecording = false
             audioDucker.endDucking()
             hotkeyMonitor.resetToIdle()
             appState.phase = .idle
@@ -348,14 +351,29 @@ final class AppCoordinator: ObservableObject {
             appState.audioLevel = 0
             showTransientError(message)
 
-        case .pong, .modelLoaded, .audioLevel, .stateChanged:
+        case .audioLevel:
+            triggerPendingDuckingIfNeeded()
+
+        case .pong, .modelLoaded, .stateChanged:
             break
         }
 
         syncPill()
     }
 
+    private func triggerPendingDuckingIfNeeded() {
+        guard pendingDuckingForCurrentRecording, appState.phase.isRecording else { return }
+        pendingDuckingForCurrentRecording = false
+        let eq = appState.equalizerSettings
+        audioDucker.beginDucking(
+            mode: eq.audioDuckingMode,
+            duckingLevel: eq.duckingLevel,
+            delayMs: 0
+        )
+    }
+
     private func handleUnexpectedWorkerExit(status: Int32) {
+        pendingDuckingForCurrentRecording = false
         audioDucker.endDucking()
         hotkeyMonitor.resetToIdle()
         appState.handleUnexpectedWorkerExit(status: status)
@@ -377,19 +395,26 @@ final class AppCoordinator: ObservableObject {
             clearTransientError()
             let eq = appState.equalizerSettings
             SoundFeedbackPlayer.shared.play(eq.startSound)
-            // Give CoreAudio HAL ~85 ms so cpal opens the input stream before VirtualMainVolume changes.
-            let duckDelayMs: UInt32 = eq.audioDuckingMode == .off ? 0 : 85
-            audioDucker.beginDucking(
-                mode: eq.audioDuckingMode,
-                duckingLevel: eq.duckingLevel,
-                delayMs: duckDelayMs
-            )
+            if eq.audioDuckingMode == .mute && eq.startSound != .none {
+                pendingDuckingForCurrentRecording = false
+                audioDucker.beginDucking(
+                    mode: eq.audioDuckingMode,
+                    duckingLevel: eq.duckingLevel,
+                    delayMs: 75
+                )
+            } else if eq.audioDuckingMode != .off {
+                pendingDuckingForCurrentRecording = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    self?.triggerPendingDuckingIfNeeded()
+                }
+            }
             appState.phase = hotkeyMonitor.currentPhase
             appState.processingState = nil
             appState.audioLevel = 0
             appState.audioBands = Array(repeating: 0, count: 7)
 
         case .stopRecording:
+            pendingDuckingForCurrentRecording = false
             audioDucker.endDucking()
             appState.phase = .processing
             appState.processingState = .transcribing
@@ -399,6 +424,7 @@ final class AppCoordinator: ObservableObject {
             workerBridge.send(.stopRecording(llm: llmConfig))
 
         case .cancelRecording:
+            pendingDuckingForCurrentRecording = false
             audioDucker.endDucking()
             appState.phase = .idle
             appState.processingState = nil

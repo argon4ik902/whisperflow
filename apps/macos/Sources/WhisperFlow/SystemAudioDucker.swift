@@ -119,8 +119,8 @@ public final class SystemAudioDucker: @unchecked Sendable {
 
     public init(
         backend: SystemAudioBackend = CoreAudioSystemBackend(),
-        fadeSteps: Int = 6,
-        fadeStepDelayMs: UInt32 = 10
+        fadeSteps: Int = 4,
+        fadeStepDelayMs: UInt32 = 8
     ) {
         self.backend = backend
         self.fadeSteps = max(1, fadeSteps)
