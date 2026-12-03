@@ -30,6 +30,8 @@ const VOICE_BAND_EDGES_HZ: [(f32, f32); VOICE_BAND_COUNT] = [
 ];
 const MIN_UTTERANCE_SECS: f32 = 0.2;
 const SILENCE_RMS_THRESHOLD: f32 = 1e-4;
+const SPEECH_WINDOW_RMS_THRESHOLD: f32 = 0.006;
+const START_SOUND_LEAD_IGNORE_MS: usize = 150;
 const SINC_RADIUS: f64 = 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -139,6 +141,40 @@ pub fn rms_level(samples: &[f32]) -> f32 {
         })
         .sum();
     (sum_sq / (samples.len() as f64)).sqrt() as f32
+}
+
+pub fn has_speech(samples: &[f32], sample_rate: usize) -> bool {
+    if samples.is_empty() || sample_rate == 0 {
+        return false;
+    }
+
+    let min_samples = ((sample_rate as f32) * MIN_UTTERANCE_SECS) as usize;
+    if samples.len() < min_samples {
+        return false;
+    }
+
+    // Ignore the leading ~150 ms so the start-chime played from speakers does not trigger speech.
+    let lead_skip = (sample_rate * START_SOUND_LEAD_IGNORE_MS) / 1000;
+    let body = if samples.len() > lead_skip + (sample_rate / 10) {
+        &samples[lead_skip..]
+    } else {
+        samples
+    };
+
+    let win = (sample_rate / 10).max(1);
+    let step = (win / 2).max(1);
+    let mut pos = 0;
+    while pos < body.len() {
+        let end = (pos + win).min(body.len());
+        if rms_level(&body[pos..end]) >= SPEECH_WINDOW_RMS_THRESHOLD {
+            return true;
+        }
+        if end == body.len() {
+            break;
+        }
+        pos += step;
+    }
+    false
 }
 
 pub fn compute_voice_bands(samples: &[f32], sample_rate: u32) -> [f32; VOICE_BAND_COUNT] {

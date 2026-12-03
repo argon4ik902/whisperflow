@@ -51,26 +51,52 @@ fn fail_open(raw_text: &str, reason: impl Into<String>) -> LlmOutcome {
     }
 }
 
+const SILENCE_HALLUCINATION_FILLERS: &[&str] = &[
+    "угу", "ага", "мм", "ммм", "эм", "ээ", "эээ", "хм", "гм", "uh", "um", "hmm", "mhm",
+];
+
+pub fn is_meaningful_transcript(raw_text: &str) -> bool {
+    let cleaned: String = raw_text
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+
+    let char_count = cleaned.chars().filter(|c| c.is_alphanumeric()).count();
+    if char_count < 2 {
+        return false;
+    }
+
+    if SILENCE_HALLUCINATION_FILLERS.contains(&cleaned.as_str()) {
+        return false;
+    }
+
+    true
+}
+
 fn build_system_prompt(system_prompt: &str, glossary: &[String]) -> String {
+    let guard = "Return ONLY the cleaned transcript text. Never reply conversationally, never ask for input, and never explain. If the input has no meaningful speech, return an empty string.";
     let terms: Vec<&str> = glossary
         .iter()
         .map(String::as_str)
         .map(str::trim)
         .filter(|term| !term.is_empty())
         .collect();
-    if terms.is_empty() {
-        return system_prompt.to_string();
-    }
 
     let base = system_prompt.trim_end();
-    if base.is_empty() {
-        format!("Glossary: {}", terms.join(", "))
+    let mut out = if base.is_empty() {
+        guard.to_string()
     } else {
-        format!(
-            "{base}\n\nGlossary (preserve exact spelling): {}",
-            terms.join(", ")
-        )
+        format!("{base}\n\n{guard}")
+    };
+
+    if !terms.is_empty() {
+        out.push_str(&format!("\n\nGlossary (preserve exact spelling): {}", terms.join(", ")));
     }
+    out
 }
 
 async fn send_chat_completion(

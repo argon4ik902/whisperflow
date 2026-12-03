@@ -305,15 +305,17 @@ public final class AppState: ObservableObject {
             phase = .processing
 
         case .result(let rawText, let finalText, let model, let asrMs, let llmMs, let llmFallbackReason):
-            let record = DictationRecord(
-                model: model,
-                rawText: rawText,
-                finalText: finalText,
-                asrMs: asrMs,
-                llmMs: llmMs,
-                llmFallbackReason: llmFallbackReason
-            )
-            appendHistory(record)
+            if !finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let record = DictationRecord(
+                    model: model,
+                    rawText: rawText,
+                    finalText: finalText,
+                    asrMs: asrMs,
+                    llmMs: llmMs,
+                    llmFallbackReason: llmFallbackReason
+                )
+                appendHistory(record)
+            }
             phase = .idle
             processingState = nil
             audioLevel = 0

@@ -7,10 +7,10 @@ use tokio::task::JoinHandle;
 
 use whisper_worker::asr::{model_subdir, AsrEngine};
 use whisper_worker::audio::{
-    split_long_utterance, AudioMeter, AudioRecorder, TARGET_SAMPLE_RATE,
+    has_speech, split_long_utterance, AudioMeter, AudioRecorder, TARGET_SAMPLE_RATE,
 };
 use whisper_worker::downloader::download_model_bundle;
-use whisper_worker::llm::{polish, DEFAULT_LLM_TIMEOUT};
+use whisper_worker::llm::{is_meaningful_transcript, polish, DEFAULT_LLM_TIMEOUT};
 use whisper_worker::protocol::{Event, Request, WorkerState};
 
 const MAX_CHUNK_SECS: f32 = 25.0;
@@ -215,6 +215,20 @@ async fn main() {
                 };
 
                 let active_model = active_engine.active_model();
+
+                if !has_speech(&samples, TARGET_SAMPLE_RATE as usize) {
+                    engine = Some(active_engine);
+                    emit(Event::Result {
+                        raw_text: String::new(),
+                        final_text: String::new(),
+                        model: active_model,
+                        asr_ms: 0,
+                        llm_ms: None,
+                        llm_fallback_reason: None,
+                    });
+                    continue;
+                }
+
                 emit(Event::StateChanged {
                     state: WorkerState::Transcribing,
                 });
@@ -259,6 +273,12 @@ async fn main() {
                     }
                 };
                 let asr_ms = asr_started.elapsed().as_millis() as u64;
+
+                let raw_text = if is_meaningful_transcript(&raw_text) {
+                    raw_text
+                } else {
+                    String::new()
+                };
 
                 let (final_text, llm_ms, llm_fallback_reason) = if llm.enabled
                     && !raw_text.trim().is_empty()
